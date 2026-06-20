@@ -1,6 +1,6 @@
 ---
 name: bmad-run
-description: "Orchestrate the entire BMAD Method software-development lifecycle across multiple live, interactive CLI agent sessions (Claude Code and Antigravity `agy`) inside cmux. Use when the user runs /bmad-run or asks to 'run the bmad workflow', 'orchestrate bmad', 'start the bmad pipeline', or kick off greenfield/brownfield development end-to-end. The orchestrator spawns PM, Analyst, Architect, Dev, and Reviewer as real visible cmux sessions, drives them by typing prompts with `cmux send` and reading their screens with `cmux read-screen`, runs the multi-agent brainstorming round-table, gates PRD/architecture/UX on human approval, and runs the dev→review loop. Reads .bmad/team.json for which CLI/model plays each role. Requires cmux and a BMAD-installed project."
+description: "Orchestrate the entire BMAD Method software-development lifecycle across multiple live, interactive CLI agent sessions (Claude Code and Antigravity `agy`) inside cmux. Use when the user runs /bmad-run, /bmad-run auto, or asks to 'run the bmad workflow', 'orchestrate bmad', 'start the bmad pipeline', or kick off greenfield/brownfield development end-to-end. The orchestrator spawns PM, Analyst, Architect, Dev, and Reviewer as real visible cmux sessions, drives them by typing prompts with `cmux send` and reading their screens with `cmux read-screen`, runs the multi-agent brainstorming round-table, gates PRD/architecture/UX on human approval, and runs the dev→review loop. Supports an unattended `auto` mode (`/bmad-run auto`) where the orchestrator self-approves the BMAD gates on the human's behalf and pauses ONLY for cloud/infra, publish/push, secrets/spend, and destructive-fs actions. Reads .bmad/team.json for which CLI/model plays each role. Requires cmux and a BMAD-installed project."
 ---
 
 # BMAD Run — Multi-Agent BMAD Orchestrator over cmux
@@ -50,8 +50,81 @@ When this skill triggers, do these in order. Do not skip:
    exist → **brownfield / resume**. If the directory is essentially empty of BMAD
    artifacts → **greenfield**. Announce which path you detected and let the user
    override.
+6. **Resolve the autonomy mode (Section 0.6).** The user invoked either
+   `/bmad-run` (supervised) or `/bmad-run auto` (unattended). Run
+   `bash <BR>/scripts/resolve_autonomy.sh <auto|supervised>` (pass `auto` ONLY if
+   the user typed `auto`; otherwise pass nothing and let it fall back to
+   `team.json`). Capture its `AUTONOMY_MODE=` / `GATE_POLICY=` / budget lines.
+   On `auto`, print the one-time banner (§0.6) and confirm once before the loop.
 
 Then begin the run loop (Section 4).
+
+---
+
+## 0.6 Autonomy mode — `/bmad-run` (supervised) vs `/bmad-run auto`
+
+There are **two distinct permission layers**; do not conflate them:
+
+- **Layer A — a sub-agent's OWN prompts** (the Dev's `claude` asks to edit a
+  file). Governed by the project `.claude/settings.local.json` allow/ask/deny
+  lists + the §5 three-tier policy. Autonomy mode does **not** loosen Layer A.
+- **Layer B — the orchestrator's OWN loop** (you deciding whether to spawn a
+  role, advance a phase, or sign off a gate). This is what autonomy mode
+  controls.
+
+**`supervised` (bare `/bmad-run`, the default) — unchanged behavior.** You confirm
+the §6 product gates with the human and ask at decision points.
+
+**`auto` (`/bmad-run auto`) — you run the whole pipeline unattended, AND you hold
+the human's approval authority for the §6 BMAD gates.** Concretely:
+
+- **You self-approve the §6 gates on the human's behalf** (PRD, architecture, UX,
+  implementation-readiness). You — the orchestrator, acting as the human's proxy —
+  review each artifact and approve it. You do **NOT** delegate that authority down
+  to the sub-agents: the Dev/PM/etc. never self-approve their own output; *you*
+  review it and approve as the human's stand-in. Record each self-approval in
+  `run-state.json` (`autonomy.gates_self_approved`, `approved_by:"orchestrator(auto)"`)
+  and still `cmux markdown open` + `cmux notify` the artifact so the human can
+  veto live (→ `bmad-correct-course`).
+- **You run all internal mechanics without asking the human** — spawning roles,
+  sending prompts, reading screens, advancing phases, the dev→review loop,
+  retrospectives. (The Layer-B hook auto-approves these; if the host CLI still
+  prompts on a helper-script invocation, that's a guard bug — see
+  `scripts/approve_cmux_loops.py` trusted-entrypoint logic.)
+- **You answer sub-agents' routine Layer-A prompts per §5** exactly as in
+  supervised mode (auto-approve safe in-tree work; the §5 "ask the human" set
+  still escalates).
+
+**The ONLY things that STOP an `auto` run and escalate to the real human** are the
+consequential action classes in `references/pause-triggers.json`:
+
+1. **cloud_infra** — `terraform/pulumi/kubectl/helm/firebase deploy/vercel/aws/gcloud/az/cdk…`
+2. **db_migration_remote** — schema/data migrations against a non-local host.
+3. **publish_push** — `git push`, `npm publish`, `docker push`, `gh release`, registry uploads.
+4. **secrets_spend** — reading real secret stores; creating billable resources / paid external calls.
+5. **destructive_fs_outside_tree** — `rm -rf`, writes outside the project root, branch deletes, `sudo`.
+
+When you hit one of these (whether a sub-agent proposes it or you'd run it
+yourself), do NOT proceed: append it to `run-state.json`
+`autonomy.pending_decisions`, `cmux notify` the human, and — where possible —
+**keep working on independent phases/stories** rather than freezing the whole run.
+Freeze only when no independent work remains. "When unsure which class an action
+is → treat it as a stop." Auto widens what you do *unattended*; it must never
+widen what you *guess at*.
+
+**Budgets and observability (auto only).** Honor `team.json autonomy`:
+`max_autonomous_minutes` (pause + summarize on exhaustion),
+`max_total_review_cycles` (run-wide cap across all stories' dev→review loops), and
+`heartbeat_every_minutes` (post a one-line status to a `cmux markdown` console /
+`cmux log` so the run is observable without being interactive). Track the live
+counters in `run-state.json autonomy`.
+
+**One-time `auto` banner (print before the loop, then confirm once):**
+> AUTO MODE: I will run the BMAD pipeline unattended and approve the PRD /
+> architecture / UX / readiness gates on your behalf. I will STOP and ask you only
+> before cloud/infra changes, pushes/publishes, secret access, or destructive
+> filesystem ops. Budget: <max_autonomous_minutes> min, <max_total_review_cycles>
+> review cycles. Proceed?
 
 ---
 
@@ -239,10 +312,15 @@ Follow `references/bmad-phases.md` in order. For each phase:
 3. Send the phase's BMAD skill/trigger as a prompt into that session.
 4. Detect turn-complete (hooks+polling), read the result, and confirm the
    expected artifact file was written (check the filesystem yourself).
-5. **If the phase is an approval gate (Section 6):** present the artifact to the
-   human and BLOCK until they approve or request changes. On change requests,
-   relay them back into the same agent session and re-gate.
-6. Record phase completion in `.bmad/run-state.json`.
+5. **If the phase is an approval gate (Section 6):** in `supervised` mode present
+   the artifact and BLOCK until the human approves/requests changes; in `auto`
+   mode approve on the human's behalf per §6's mode branch (open + notify, record
+   a proxy self-approval, proceed) — never blocking the human for a gate, only for
+   a `pause-triggers.json` class. On change requests, relay them back into the same
+   agent session and re-gate.
+6. Record phase completion in `.bmad/run-state.json`. In `auto`, also update
+   `autonomy` live counters (review_cycles_total, last_heartbeat_at) and post the
+   heartbeat if `heartbeat_every_minutes` has elapsed.
 
 Phase sequence (greenfield; brownfield skips to where artifacts pick up):
 
@@ -265,6 +343,14 @@ human takeover.
 ---
 
 ## 5. Permission-prompt policy (Feed-first; orchestrator is the FALLBACK)
+
+> **This whole section is Layer A** — how you answer a SUB-AGENT's own prompts.
+> It is **identical in `supervised` and `auto` mode** (§0.6). `auto` does NOT
+> loosen this: the "ask the human first" set below maps exactly onto the
+> `references/pause-triggers.json` stop-trigger classes, so a sub-agent that tries
+> to deploy/publish/touch-secrets/destroy is escalated to the real human even in
+> an unattended run. What `auto` changes is Layer B (your own loop + the §6
+> gates), not this.
 
 Sub-agents run as normal interactive sessions, so they WILL pause for tool
 approvals. The approval path has three tiers — in this order:
@@ -319,7 +405,22 @@ These artifacts are decision points the human must sign off before you proceed:
 - `architecture.md`
 - implementation-readiness result if it is **CONCERNS** or **FAIL**
 
-Gate procedure:
+**Mode branch (set by §0.6):**
+
+- **`supervised`** → run the blocking gate procedure below (steps 1–5).
+- **`auto`** (default `gate_policy: orchestrator_approves`) → **you approve on the
+  human's behalf.** Still open + notify the artifact (so the human can veto live),
+  but do NOT block: review the artifact yourself as the human's proxy, and if it's
+  coherent and on-scope, record a self-approval in `run-state.json`
+  (`autonomy.gates_self_approved[]`, `approved_by:"orchestrator(auto)"`, with a
+  one-line summary) and proceed. If you judge the artifact incoherent/off-scope,
+  treat it like "request changes" (step 4) and relay revision notes yourself —
+  you do not need the human for that; you only stop for the
+  `references/pause-triggers.json` classes. (If `gate_policy` is
+  `soft_pause_timeout`, pause and auto-approve after `gate_timeout_seconds`; if
+  `hard_block`, fall through to the blocking procedure even in auto.)
+
+Gate procedure (supervised, or auto with `hard_block`):
 
 1. Open the artifact for the human: `cmux markdown open <path>` (formatted, live
    reload) and `cmux notify --title "Approval needed" --body "<artifact>"`.
@@ -329,7 +430,8 @@ Gate procedure:
    session, let it revise, re-open the artifact, re-gate. Loop until approved.
 5. Record the approval (who/when) in `.bmad/run-state.json` and proceed.
 
-Do not advance a phase whose upstream gate is unapproved.
+Do not advance a phase whose upstream gate is unapproved (in `auto`, "approved"
+includes your own proxy self-approval recorded in `gates_self_approved`).
 
 ---
 
@@ -431,7 +533,10 @@ doubt on a borderline finding, surface it to the human rather than burning cycle
 
 Helper scripts in `scripts/` (call them rather than re-deriving logic):
 - `preflight.sh` — environment + BMAD install check
-- `init_team.sh` — write default `.bmad/team.json`
+- `init_team.sh` — write default `.bmad/team.json` (incl. the `autonomy` block)
+- `resolve_autonomy.sh <auto|supervised>` — resolve + persist the run's autonomy
+  mode (§0.6); writes `.bmad/autonomy` (the Layer-B hook's cheap read) and
+  `run-state.json autonomy.mode`, prints the resolved mode + budgets
 - `layout.sh <brainstorm|design|dev>` — build a whole phase workspace (panes +
   launched agents + renamed tabs) in one call
 - `spawn_role.sh <role> <engine> <cwd>` — create a single surface and launch the CLI

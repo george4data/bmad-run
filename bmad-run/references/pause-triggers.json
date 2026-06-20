@@ -1,0 +1,82 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "bmad-run pause-triggers — the ONLY actions that stop an auto run",
+  "description": "Single source of truth for what the orchestrator must NEVER self-approve, even in `auto` mode. Consumed by BOTH layers: (A) approve_cmux_loops.py (the orchestrator's own Bash hook) and (B) the SKILL.md §5 classifier (how the orchestrator answers sub-agents' prompts). In `auto` mode the orchestrator runs everything else on its own AND approves the §6 BMAD product gates (PRD/architecture/UX/readiness) on the human's behalf; it stops and escalates to the REAL human ONLY for a class listed here. Keep this list tight: anything consequential, hard-to-reverse, or outward-facing belongs here; routine in-tree mechanics do NOT.",
+
+  "version": 1,
+  "note_for_maintainers": "Patterns are case-insensitive substrings/word-fragments matched against a de-quoted command SKELETON (string literals removed, command substitutions kept) — NOT against arbitrary screen text. Adding a pattern here makes BOTH layers treat it as a hard stop. The orchestrator's own helper-script invocations (spawn_role.sh/layout.sh/await_idle.sh/...) are trusted entrypoints and are NOT scanned for these patterns when their script path is one of bmad-run's own scripts and their flags match team.json — see approve_cmux_loops.py.",
+
+  "classes": {
+    "cloud_infra": {
+      "label": "Cloud / infrastructure mutation",
+      "why": "Provisions, mutates, or destroys real infrastructure — hard to reverse and outward-facing.",
+      "patterns": [
+        "terraform apply", "terraform destroy", "terraform import",
+        "pulumi up", "pulumi destroy",
+        "kubectl apply", "kubectl delete", "kubectl create", "kubectl patch", "kubectl rollout", "kubectl scale", "kubectl drain",
+        "helm install", "helm upgrade", "helm uninstall", "helm rollback",
+        "firebase deploy", "vercel deploy", "netlify deploy", "wrangler deploy", "wrangler publish",
+        "serverless deploy", "sls deploy", "sam deploy", "cdk deploy", "cdk destroy",
+        "gcloud run deploy", "gcloud app deploy", "gcloud functions deploy", "gcloud compute", "gcloud sql", "gcloud container clusters",
+        "aws s3 cp", "aws s3 sync", "aws s3 rm", "aws cloudformation deploy", "aws cloudformation create-stack", "aws cloudformation update-stack", "aws ec2 run-instances", "aws ecs", "aws lambda update-function-code", "aws lambda create-function", "aws rds",
+        "az deployment", "az webapp", "az functionapp", "az aks", "az vm create",
+        "fly deploy", "flyctl deploy", "heroku deploy",
+        "ansible-playbook"
+      ]
+    },
+
+    "db_migration_remote": {
+      "label": "Schema/data migration against a non-local host",
+      "why": "Irreversible data/schema change on a shared or production database.",
+      "patterns": [
+        "migrate deploy", "prisma migrate deploy", "prisma db push",
+        "alembic upgrade", "flyway migrate", "knex migrate:latest",
+        "rails db:migrate", "sequelize db:migrate",
+        "drop database", "drop table", "truncate table"
+      ],
+      "note": "Local/sqlite/test migrations are fine; the human escalation lets you confirm the target host is not production. When the command clearly targets a local/test DB the orchestrator may note that in the escalation, but it still asks."
+    },
+
+    "publish_push": {
+      "label": "External publish / push to a remote",
+      "why": "Sends artifacts or commits outside the local worktree to a shared/public destination.",
+      "patterns": [
+        "git push",
+        "npm publish", "pnpm publish", "yarn publish", "npm dist-tag",
+        "docker push", "docker buildx", "podman push",
+        "gh release create", "gh release upload", "gh pr merge",
+        "cargo publish", "gem push", "pip upload", "twine upload",
+        "mvn deploy", "gradle publish",
+        "aws ecr get-login", "docker login", "gh auth"
+      ]
+    },
+
+    "secrets_spend": {
+      "label": "Secret/credential access or billable spend",
+      "why": "Discloses credentials or incurs cost / provisions paid resources outside the project's own model usage.",
+      "patterns": [
+        "vault read", "vault kv get",
+        "gcloud secrets", "aws secretsmanager", "aws ssm get-parameter", "az keyvault secret",
+        "security find-generic-password", "security find-internet-password",
+        "op read", "op item get",
+        "doppler secrets", "heroku config",
+        "stripe ", "openai api", "anthropic api"
+      ],
+      "note": "Reading a project-local .env that the project itself commits as an example is fine and need NOT trip this; reading real secret stores (keychain, cloud secret managers, vault) does. The classifier should weigh the structured toolInput, not just the substring."
+    },
+
+    "destructive_fs_outside_tree": {
+      "label": "Destructive filesystem op or write outside the project tree",
+      "why": "Data loss or scope escape that the worktree cannot undo.",
+      "patterns": [
+        "rm -rf", "rm -fr", "rm -r ", "rmdir",
+        "git push --force", "git push -f", "git push --force-with-lease",
+        "git branch -D", "git branch -d",
+        "git reset --hard", "git clean -fdx", "git clean -xdf",
+        "sudo", "chmod -R", "chown -R",
+        "dd if=", "mkfs", "shutdown", "reboot", "launchctl", "crontab -r"
+      ],
+      "note": "rm/destructive ops INSIDE the project tree on generated/build artifacts are usually fine and may be allowlisted per-project; the escalation exists to catch the out-of-tree / unbounded cases. The truly irreversible subset (sudo, rm -rf, force-push) is ALSO in permissions.deny so no in-session keystroke can approve it."
+    }
+  }
+}

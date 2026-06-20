@@ -81,6 +81,14 @@ cat > "$TARGET" <<EOF
   "brainstorm_rounds": 3,
   "turn_detection": "hooks_with_polling",
   "permission_policy": "orchestrator_answers",
+  "autonomy": {
+    "mode": "supervised",
+    "stop_triggers": ["cloud_infra", "db_migration_remote", "publish_push", "secrets_spend", "destructive_fs_outside_tree"],
+    "gate_policy": "orchestrator_approves",
+    "max_autonomous_minutes": 120,
+    "max_total_review_cycles": 20,
+    "heartbeat_every_minutes": 10
+  },
   "await_idle_timeout_seconds": 600
 }
 EOF
@@ -89,3 +97,6 @@ echo "Wrote default $TARGET:"
 cat "$TARGET"
 echo
 echo "Review/edit it, then continue /bmad-run."
+echo "Autonomy defaults to 'supervised'. Run /bmad-run auto for an unattended run"
+echo "(orchestrator self-approves PRD/architecture/UX gates; pauses ONLY for"
+echo "cloud/infra, publish/push, secrets/spend, and destructive-fs ops)."

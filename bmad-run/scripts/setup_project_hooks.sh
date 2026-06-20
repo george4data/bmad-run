@@ -39,7 +39,8 @@ except Exception:
 # --- permissions.allow ------------------------------------------------------
 allow = data.setdefault("permissions", {}).setdefault("allow", [])
 want = ["Bash(cmux:*)"]
-for name in ("await_idle.sh", "read_reply.sh", "send_prompt.sh", "layout.sh", "spawn_role.sh"):
+for name in ("await_idle.sh", "read_reply.sh", "send_prompt.sh", "layout.sh",
+             "spawn_role.sh", "resolve_autonomy.sh"):
     want.append(f"Bash(bash {os.path.join(scripts_dir, name)}:*)")
     want.append(f"Bash(bash .claude/skills/bmad-run/scripts/{name}:*)")
 
@@ -112,11 +113,35 @@ for w in want_deny:
 
 # Escalate (always PROMPT) the dangerous ops. `ask` takes precedence over `allow`,
 # so these stay gated even if a broad allow sneaks back in (SKILL §5 escalate list).
+# These mirror references/pause-triggers.json — the SAME consequential classes the
+# orchestrator (Layer B) refuses to self-approve, applied here to SUB-AGENTS
+# (Layer A) so a sub-agent that tries to deploy/publish/touch secrets is escalated
+# to the human even in an `auto` run. Keep in sync with pause-triggers.json.
 ask = data["permissions"].setdefault("ask", [])
 want_ask = [
+    # destructive fs / history
     "Bash(git push:*)", "Bash(git reset:*)", "Bash(git checkout:*)",
     "Bash(git clean:*)", "Bash(git rebase:*)", "Bash(git branch:*)",
     "Bash(git restore:*)", "Bash(rm:*)", "Bash(sudo:*)",
+    # cloud / infra mutation (pause-triggers: cloud_infra)
+    "Bash(terraform:*)", "Bash(pulumi:*)", "Bash(kubectl:*)", "Bash(helm:*)",
+    "Bash(gcloud:*)", "Bash(aws:*)", "Bash(az:*)",
+    "Bash(firebase deploy:*)", "Bash(vercel:*)", "Bash(netlify:*)",
+    "Bash(wrangler:*)", "Bash(serverless:*)", "Bash(sls:*)", "Bash(sam deploy:*)",
+    "Bash(cdk:*)", "Bash(fly:*)", "Bash(flyctl:*)", "Bash(heroku:*)",
+    "Bash(ansible-playbook:*)",
+    # external publish / push (pause-triggers: publish_push)
+    "Bash(npm publish:*)", "Bash(pnpm publish:*)", "Bash(yarn publish:*)",
+    "Bash(docker push:*)", "Bash(podman push:*)", "Bash(docker login:*)",
+    "Bash(gh release:*)", "Bash(gh pr merge:*)", "Bash(gh auth:*)",
+    "Bash(cargo publish:*)", "Bash(gem push:*)", "Bash(twine upload:*)",
+    "Bash(mvn deploy:*)", "Bash(gradle publish:*)",
+    # secrets / spend (pause-triggers: secrets_spend)
+    "Bash(vault:*)", "Bash(op read:*)", "Bash(op item:*)", "Bash(doppler:*)",
+    "Bash(security find-generic-password:*)", "Bash(security find-internet-password:*)",
+    # remote db migrations (pause-triggers: db_migration_remote)
+    "Bash(prisma migrate deploy:*)", "Bash(prisma db push:*)",
+    "Bash(alembic upgrade:*)", "Bash(flyway migrate:*)",
 ]
 added_ask = 0
 for w in want_ask:

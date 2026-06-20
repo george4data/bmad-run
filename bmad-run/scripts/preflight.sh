@@ -73,6 +73,27 @@ else
   warn ".bmad/team.json missing — will offer to create a default (init_team.sh)."
 fi
 
+# Autonomy mode report. The mode is resolved by resolve_autonomy.sh at /bmad-run
+# start (and persisted to .bmad/autonomy); here we just surface what's on disk so
+# the human sees, during preflight, whether this will be an unattended run. The
+# one-time "Proceed?" confirmation for auto lives in SKILL §0.6 (orchestrator).
+AUTON="supervised"
+if [ -f ".bmad/autonomy" ]; then
+  AUTON="$(tr -d '[:space:]' < .bmad/autonomy 2>/dev/null || echo supervised)"
+elif [ -f ".bmad/team.json" ]; then
+  AUTON="$(python3 -c 'import json,sys
+try:
+  print((json.load(open(".bmad/team.json")).get("autonomy") or {}).get("mode","supervised"))
+except Exception:
+  print("supervised")' 2>/dev/null || echo supervised)"
+fi
+if [ "$AUTON" = "auto" ]; then
+  warn "AUTONOMY = auto: orchestrator will run UNATTENDED and self-approve PRD/architecture/UX/readiness gates on your behalf."
+  warn "It will STOP and ask you ONLY for: cloud/infra, publish/push, secrets/spend, destructive-fs (references/pause-triggers.json)."
+else
+  ok "AUTONOMY = supervised (gates require your approval). Use /bmad-run auto for an unattended run."
+fi
+
 # cmux auto-approval hook + allowlist (idempotent). Ensures the orchestrator
 # doesn't stall on permission prompts for cmux control/query (incl. poll loops).
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"

@@ -56,8 +56,35 @@
       "default": "hooks_with_polling"
     },
     "permission_policy": {
+      "description": "LAYER A only — how the orchestrator answers a SUB-AGENT's own permission prompts (the Dev's claude asking to edit a file). It does NOT govern whether the orchestrator pauses its OWN loop to consult the human; that is `autonomy` (below). 'orchestrator_answers' = §5 three-tier (allowlist→Feed→orchestrator approves safe, asks human on risky). 'yolo' = honor per-role skip-permissions. 'auto_dev_ask_risky' = auto-approve dev's in-tree work, escalate risky.",
       "enum": ["orchestrator_answers", "yolo", "auto_dev_ask_risky"],
       "default": "orchestrator_answers"
+    },
+    "autonomy": {
+      "type": "object",
+      "description": "LAYER B — how autonomously the orchestrator drives its OWN loop. Set by `/bmad-run` (supervised) vs `/bmad-run auto`. In 'auto', the orchestrator runs all internal mechanics (spawning roles, sending prompts, advancing phases, the dev→review loop) WITHOUT asking the human, AND approves the §6 BMAD product gates (PRD/architecture/UX/readiness) on the human's behalf — it acts as the human's proxy. It stops and escalates to the REAL human ONLY for the consequential action classes in `stop_triggers` (canonical list: references/pause-triggers.json). Sub-agents NEVER gain self-approval authority; the orchestrator-as-proxy reviews their output before approving a gate.",
+      "properties": {
+        "mode": {
+          "enum": ["supervised", "auto"],
+          "default": "supervised",
+          "description": "'supervised' = today's behavior (orchestrator confirms gates with the human, asks at decision points). 'auto' = orchestrator runs unattended and self-approves §6 gates; pauses only for `stop_triggers`. A `/bmad-run auto` invocation sets this to 'auto' for the run and persists it into run-state.json so resume keeps the mode."
+        },
+        "stop_triggers": {
+          "type": "array",
+          "description": "The ONLY action classes that halt an `auto` run and escalate to the human. Defaults to all four. Names index references/pause-triggers.json#/classes.",
+          "items": { "enum": ["cloud_infra", "db_migration_remote", "publish_push", "secrets_spend", "destructive_fs_outside_tree"] },
+          "default": ["cloud_infra", "db_migration_remote", "publish_push", "secrets_spend", "destructive_fs_outside_tree"]
+        },
+        "gate_policy": {
+          "enum": ["orchestrator_approves", "soft_pause_timeout", "hard_block"],
+          "default": "orchestrator_approves",
+          "description": "How the §6 human-approval gates behave in 'auto' mode. 'orchestrator_approves' (default for auto) = orchestrator signs off on the human's behalf, opens+notifies the artifact, records who/when in run-state, proceeds; the human can still veto live and trigger correct-course. 'soft_pause_timeout' = pause at each gate, auto-approve after `gate_timeout_seconds`. 'hard_block' = keep blocking until the real human approves (auto only affects mechanics, not gates). Ignored in 'supervised' mode (gates always hard-block there)."
+        },
+        "gate_timeout_seconds": { "type": "integer", "default": 600, "description": "Only used when gate_policy='soft_pause_timeout'." },
+        "max_autonomous_minutes": { "type": "integer", "default": 120, "description": "Wall-clock budget for an unattended auto run. On exhaustion the orchestrator pauses and posts a summary instead of continuing." },
+        "max_total_review_cycles": { "type": "integer", "default": 20, "description": "Run-wide cap across ALL stories' dev→review loops (distinct from per-story max_review_cycles). Prevents an auto run from churning indefinitely." },
+        "heartbeat_every_minutes": { "type": "integer", "default": 10, "description": "How often the auto loop posts a one-line status to the human console (cmux markdown/log) so the run is observable without being interactive." }
+      }
     },
     "await_idle_timeout_seconds": { "type": "integer", "default": 600 }
   },
@@ -90,7 +117,15 @@
       "max_review_cycles": 3,
       "brainstorm_rounds": 3,
       "turn_detection": "hooks_with_polling",
-      "permission_policy": "orchestrator_answers"
+      "permission_policy": "orchestrator_answers",
+      "autonomy": {
+        "mode": "supervised",
+        "stop_triggers": ["cloud_infra", "db_migration_remote", "publish_push", "secrets_spend", "destructive_fs_outside_tree"],
+        "gate_policy": "orchestrator_approves",
+        "max_autonomous_minutes": 120,
+        "max_total_review_cycles": 20,
+        "heartbeat_every_minutes": 10
+      }
     }
   ]
 }

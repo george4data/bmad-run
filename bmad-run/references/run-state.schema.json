@@ -53,6 +53,46 @@
         "review_cycles_used": { "type": "integer" }
       }
     },
+    "autonomy": {
+      "type": "object",
+      "description": "Runtime state for an `auto` run. Persisted so resume keeps the mode and budget accounting. Source of the static config is team.json#/autonomy; this records the LIVE counters, the gates the orchestrator approved on the human's behalf, and the escalation queue.",
+      "properties": {
+        "mode": { "enum": ["supervised", "auto"], "description": "Resolved mode for this run (set by the /bmad-run invocation; the `auto` arg forces 'auto'). The Layer-B hook reads this to widen its allow-set." },
+        "gate_policy": { "enum": ["orchestrator_approves", "soft_pause_timeout", "hard_block"] },
+        "started_at": { "type": "string", "format": "date-time", "description": "When the auto run began counting toward max_autonomous_minutes." },
+        "minutes_budget": { "type": "integer", "description": "Copy of team.json autonomy.max_autonomous_minutes for this run." },
+        "review_cycles_total": { "type": "integer", "description": "Run-wide review-cycle counter (vs per-story sprint.review_cycles_used). Capped by team.json autonomy.max_total_review_cycles." },
+        "last_heartbeat_at": { "type": "string", "format": "date-time" },
+        "gates_self_approved": {
+          "type": "array",
+          "description": "§6 gates the orchestrator approved on the human's behalf in auto mode. Each is recoverable/auditable: the human can review and trigger correct-course.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "gate": { "type": "string", "examples": ["planning.prd", "solution.architecture", "planning.ux"] },
+              "artifact": { "type": "string" },
+              "approved_at": { "type": "string", "format": "date-time" },
+              "approved_by": { "const": "orchestrator(auto)" },
+              "summary": { "type": "string", "description": "one-line of what the orchestrator signed off on" }
+            }
+          }
+        },
+        "pending_decisions": {
+          "type": "array",
+          "description": "Escalation queue. When auto mode hits a stop_trigger or an unparseable prompt, it appends here and continues independent work where possible, freezing only when nothing independent remains. The human drains this queue.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "raised_at": { "type": "string", "format": "date-time" },
+              "role": { "type": "string", "description": "which agent surface raised it (or 'orchestrator')" },
+              "trigger_class": { "enum": ["cloud_infra", "db_migration_remote", "publish_push", "secrets_spend", "destructive_fs_outside_tree", "unparseable", "budget_exhausted"] },
+              "command_or_prompt": { "type": "string", "description": "verbatim command/prompt that triggered the stop" },
+              "status": { "enum": ["open", "approved", "denied", "resolved"], "default": "open" }
+            }
+          }
+        }
+      }
+    },
     "notes": { "type": "array", "items": { "type": "string" } }
   },
   "examples": [
@@ -70,7 +110,19 @@
       "phases": {
         "planning.prd": { "status": "done", "artifact": "prd.md", "approved_by": "human", "approved_at": "2026-06-09T18:00:00Z" }
       },
-      "sprint": { "current_story": "3.1", "story_index": 7, "review_cycles_used": 1 }
+      "sprint": { "current_story": "3.1", "story_index": 7, "review_cycles_used": 1 },
+      "autonomy": {
+        "mode": "auto",
+        "gate_policy": "orchestrator_approves",
+        "started_at": "2026-06-09T17:30:00Z",
+        "minutes_budget": 120,
+        "review_cycles_total": 4,
+        "last_heartbeat_at": "2026-06-09T18:10:00Z",
+        "gates_self_approved": [
+          { "gate": "planning.prd", "artifact": "prd.md", "approved_at": "2026-06-09T18:00:00Z", "approved_by": "orchestrator(auto)", "summary": "MVP scope: 3 core flows, deferred social features" }
+        ],
+        "pending_decisions": []
+      }
     }
   ]
 }
