@@ -133,7 +133,7 @@ Cross-vendor dev/review needs both `claude` and `agy`.
 Clone this repo, then run the installer from the skill directory:
 
 ```bash
-git clone https://github.com/<you>/bmad-run.git
+git clone https://github.com/george4data/bmad-run.git
 cd bmad-run/bmad-run
 
 ./install.sh                  # auto-detect claude/agy; project scope (./.claude/skills, ./.agy/skills)
