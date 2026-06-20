@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# setup_project_hooks.sh [project_dir]
+#
+# Idempotently merge the bmad-run auto-approval config into
+# <project>/.claude/settings.local.json so the Claude-Code orchestrator never
+# stalls on permission prompts for cmux terminal control/query:
+#   - permissions.allow: "Bash(cmux:*)" + the bmad-run helper scripts
+#   - hooks.PreToolUse(Bash): the approve_cmux_loops.py guard, which auto-approves
+#     compound cmux poll loops (which allow-list patterns can't match) while still
+#     letting anything dangerous fall through to a normal prompt.
+#
+# Safe to run repeatedly: it dedupes allow entries and won't add the hook twice.
+# Prints "CHANGED ..." with what (if anything) it modified.
+set -euo pipefail
+
+PROJECT="${1:-$PWD}"
+SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
+GUARD="$SCRIPTS_DIR/approve_cmux_loops.py"
+SETTINGS_DIR="$PROJECT/.claude"
+TARGET="$SETTINGS_DIR/settings.local.json"
+
+[ -f "$GUARD" ] || { echo "ERROR: guard not found: $GUARD" >&2; exit 1; }
+mkdir -p "$SETTINGS_DIR"
+[ -f "$TARGET" ] || printf '{}\n' > "$TARGET"
+
+python3 - "$TARGET" "$GUARD" "$SCRIPTS_DIR" <<'PY'
+import json, os, sys
+
+target, guard, scripts_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+project = os.path.dirname(os.path.dirname(target))  # target = <project>/.claude/settings.local.json
+try:
+    with open(target) as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        data = {}
+except Exception:
+    data = {}
+
+# --- permissions.allow ------------------------------------------------------
+allow = data.setdefault("permissions", {}).setdefault("allow", [])
+want = ["Bash(cmux:*)"]
+for name in ("await_idle.sh", "read_reply.sh", "send_prompt.sh", "layout.sh", "spawn_role.sh"):
+    want.append(f"Bash(bash {os.path.join(scripts_dir, name)}:*)")
+    want.append(f"Bash(bash .claude/skills/bmad-run/scripts/{name}:*)")
+
+# BMAD's own in-tree scripts: every persona/workflow skill runs
+# `python3 <project>/_bmad/scripts/resolve_customization.py` (and resolve_config.py)
+# on load — a read-only TOML merge, no network, no writes. Without these, ALL SIX
+# persona loads prompt during layout.sh (when the orchestrator is blocked inside
+# the script and can't answer), stalling each pane for its full settle timeout.
+# Allowlist them narrowly (specific scripts, both abs + relative invocation) — NOT
+# a `python3 *` blanket (that footgun is pruned below).
+for pyscript in ("resolve_customization.py", "resolve_config.py"):
+    want.append(f"Bash(python3 {os.path.join(project, '_bmad', 'scripts', pyscript)}:*)")
+    want.append(f"Bash(python3 _bmad/scripts/{pyscript}:*)")
+want.append(f"Bash(python3 {os.path.join(project, '_bmad', 'scripts')}/:*)")  # dir prefix (any _bmad script)
+
+# Conservative "safe dev" ops so SUB-AGENTS (their own claude/agy sessions read
+# this same project settings file) don't prompt the orchestrator for routine
+# read-only / in-tree work. Per SKILL §5 auto-approve list. Deliberately EXCLUDES
+# git push/reset/checkout/branch/clean/restore/rebase, rm, sudo — those stay gated.
+want += [
+    "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+    "Bash(git add:*)", "Bash(git commit:*)", "Bash(git rev-parse:*)",
+    "Bash(git ls-files:*)", "Bash(git stash list:*)",
+    # common test / lint / build runners (harmless prefixes if the stack is different)
+    "Bash(npm test:*)", "Bash(npm run test:*)", "Bash(npm run lint:*)",
+    "Bash(npm run build:*)", "Bash(npm run typecheck:*)",
+    "Bash(pnpm test:*)", "Bash(pnpm run test:*)", "Bash(pnpm run lint:*)", "Bash(pnpm run build:*)",
+    "Bash(yarn test:*)",
+    "Bash(pytest:*)", "Bash(python -m pytest:*)", "Bash(python3 -m pytest:*)",
+    "Bash(ruff:*)", "Bash(mypy:*)", "Bash(go test:*)", "Bash(cargo test:*)", "Bash(make test:*)",
+]
+added_allow = 0
+for w in want:
+    if w not in allow:
+        allow.append(w)
+        added_allow += 1
+
+# Prune footgun blanket allows that nullify §5 gating — both git blankets and
+# interpreter/launcher blankets (e.g. "Bash(python3 *)" lets an agent run
+# arbitrary code: python3 -c 'shutil.rmtree(...)'). These accumulate when a
+# human clicks "don't ask again" — re-pruned on every preflight.
+PRUNE = {
+    "Bash(git *)", "Bash(git:*)", "Bash(git)", "Bash(git *:*)",
+    "Bash(python *)", "Bash(python:*)", "Bash(python3 *)", "Bash(python3:*)",
+    "Bash(node *)", "Bash(node:*)", "Bash(bash *)", "Bash(bash:*)",
+    "Bash(sh *)", "Bash(sh:*)", "Bash(zsh *)", "Bash(zsh:*)",
+    "Bash(open *)", "Bash(open:*)", "Bash(npx *)", "Bash(npx:*)",
+    "Bash(curl *)", "Bash(curl:*)", "Bash(perl *)", "Bash(ruby *)",
+    "Bash(osascript *)", "Bash(osascript:*)", "Bash(eval *)", "Bash(xargs *)",
+}
+before = len(allow)
+allow[:] = [x for x in allow if x not in PRUNE]
+pruned = before - len(allow)
+
+# Hard deny for the truly destructive set: deny outranks allow AND ask, and no
+# keystroke (orchestrator or Feed) can approve it in-session. A sub-agent that
+# needs one of these must propose an alternative, or the human runs it manually
+# in that pane (the pane is a real terminal — that's the designed escape hatch).
+deny = data["permissions"].setdefault("deny", [])
+want_deny = [
+    "Bash(sudo:*)",
+    "Bash(rm -rf:*)", "Bash(rm -fr:*)",
+    "Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(git push --force-with-lease:*)",
+]
+added_deny = 0
+for w in want_deny:
+    if w not in deny:
+        deny.append(w)
+        added_deny += 1
+
+# Escalate (always PROMPT) the dangerous ops. `ask` takes precedence over `allow`,
+# so these stay gated even if a broad allow sneaks back in (SKILL §5 escalate list).
+ask = data["permissions"].setdefault("ask", [])
+want_ask = [
+    "Bash(git push:*)", "Bash(git reset:*)", "Bash(git checkout:*)",
+    "Bash(git clean:*)", "Bash(git rebase:*)", "Bash(git branch:*)",
+    "Bash(git restore:*)", "Bash(rm:*)", "Bash(sudo:*)",
+]
+added_ask = 0
+for w in want_ask:
+    if w not in ask:
+        ask.append(w)
+        added_ask += 1
+
+# --- hooks.PreToolUse(Bash) -------------------------------------------------
+pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
+def has_guard():
+    for entry in pre:
+        if entry.get("matcher") == "Bash":
+            for h in entry.get("hooks", []):
+                if h.get("type") == "command" and "approve_cmux_loops.py" in h.get("command", ""):
+                    return True
+    return False
+
+added_hook = False
+if not has_guard():
+    hook = {"type": "command", "command": f"python3 {guard}", "timeout": 10}
+    bash_entry = next((e for e in pre if e.get("matcher") == "Bash"), None)
+    if bash_entry is None:
+        pre.append({"matcher": "Bash", "hooks": [hook]})
+    else:
+        bash_entry.setdefault("hooks", []).append(hook)
+    added_hook = True
+
+with open(target, "w") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+
+print(f"CHANGED allow+={added_allow} ask+={added_ask} deny+={added_deny} pruned={pruned} hook_added={added_hook} target={target}")
+PY

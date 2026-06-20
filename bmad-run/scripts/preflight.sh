@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# preflight.sh — verify the environment before /bmad-run starts.
+# Exits non-zero and prints actionable guidance if something required is missing.
+set -uo pipefail
+
+ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; }
+warn() { printf '  \033[33m!\033[0m %s\n' "$1"; }
+bad()  { printf '  \033[31m✗\033[0m %s\n' "$1"; }
+
+FAIL=0
+echo "BMAD-run preflight:"
+
+# cmux (required)
+if command -v cmux >/dev/null 2>&1; then
+  ok "cmux found: $(cmux version 2>/dev/null | head -n1)"
+else
+  bad "cmux not found. Install cmux (https://cmux.com) and run inside a cmux terminal."
+  FAIL=1
+fi
+
+# Must be running inside cmux so we can drive surfaces
+if [ -n "${CMUX_WORKSPACE_ID:-}" ]; then
+  ok "Inside cmux workspace: ${CMUX_WORKSPACE_ID}"
+else
+  warn "CMUX_WORKSPACE_ID not set. Launch this from a cmux terminal so the orchestrator can control surfaces."
+fi
+[ -n "${CMUX_SURFACE_ID:-}" ] && ok "Orchestrator surface: ${CMUX_SURFACE_ID}"
+
+# claude (required if any role uses it)
+if command -v claude >/dev/null 2>&1; then
+  ok "claude (Claude Code) found"
+else
+  warn "claude not found. Needed for roles whose engine is 'claude'. Install: npm i -g @anthropic-ai/claude-code"
+fi
+
+# agy (required if any role uses it)
+if command -v agy >/dev/null 2>&1; then
+  ok "agy (Antigravity CLI) found: $(agy --version 2>/dev/null | head -n1)"
+  warn "agy has NO cmux hook integration (no events/Feed/restore): agy roles run on screen-polling, and their permission prompts are answered via the TUI only."
+  if ! ls .agy/skills/bmad-agent-* >/dev/null 2>&1 && ! ls .agy/skills/bmad-code-review >/dev/null 2>&1; then
+    warn "BMAD skills not found under .agy/skills — agy roles may not resolve skills like bmad-code-review. Inline the full instructions in relay prompts for agy roles."
+  fi
+else
+  warn "agy not found. Needed for roles whose engine is 'agy' (e.g. reviewer). Install the Antigravity CLI."
+fi
+
+# cmux Claude-wrapper hook liveness (drives event-based turn detection).
+# A session resumed after a cmux app relaunch can come back WITHOUT hook wiring;
+# await_idle then silently degrades to polling — surface that here.
+SESSIONS_FILE="$HOME/.cmuxterm/claude-hook-sessions.json"
+if [ -n "${CMUX_SURFACE_ID:-}" ] && [ -f "$SESSIONS_FILE" ]; then
+  if grep -qi "${CMUX_SURFACE_ID}" "$SESSIONS_FILE" 2>/dev/null; then
+    ok "cmux Claude wrapper active (this session is hook-registered: event-driven turn detection available)"
+  else
+    warn "This session is NOT in $SESSIONS_FILE — hooks not wired (bare resume?). Turn detection falls back to polling. Relaunch the pane with a fresh 'claude' to restore events."
+  fi
+elif [ -n "${CMUX_SURFACE_ID:-}" ]; then
+  warn "$SESSIONS_FILE missing — cmux Claude Code integration may be disabled (Settings). Event-driven detection unavailable; polling fallback will be used."
+fi
+
+# BMAD install (required) — look for .bmad or installed bmad skills
+if [ -d ".bmad" ] || ls .claude/skills/bmad-* >/dev/null 2>&1 || ls .agy/skills/bmad-* >/dev/null 2>&1; then
+  ok "BMAD method appears installed in this project"
+else
+  bad "BMAD not detected. Run:  npx bmad-method install   (in this project) before /bmad-run."
+  FAIL=1
+fi
+
+# team.json (soft — init_team.sh can create it)
+if [ -f ".bmad/team.json" ]; then
+  ok ".bmad/team.json present"
+else
+  warn ".bmad/team.json missing — will offer to create a default (init_team.sh)."
+fi
+
+# cmux auto-approval hook + allowlist (idempotent). Ensures the orchestrator
+# doesn't stall on permission prompts for cmux control/query (incl. poll loops).
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$SELF_DIR/setup_project_hooks.sh" ]; then
+  HOOK_OUT="$(bash "$SELF_DIR/setup_project_hooks.sh" "$PWD" 2>/dev/null || true)"
+  case "$HOOK_OUT" in
+    *"hook_added=True"*|*"allow+="[1-9]*|*"ask+="[1-9]*|*"deny+="[1-9]*|*"pruned="[1-9]*)
+      warn "Updated .claude/settings.local.json (auto-approval hook / allowlist / gated-ops) — open /hooks once (or restart this CLI) so it loads." ;;
+    *CHANGED*) ok "cmux auto-approval hook + allow/ask lists present" ;;
+  esac
+fi
+
+echo
+if [ "$FAIL" -ne 0 ]; then
+  echo "Preflight FAILED. Resolve the ✗ items above, then re-run /bmad-run."
+  exit 1
+fi
+echo "Preflight OK."

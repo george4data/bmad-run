@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": ".bmad/run-state.json",
+  "description": "Persistent orchestrator state. Enables /bmad-run to resume after crash, cmux relaunch, or human takeover. ONE workspace per project: all roles are panes in `workspace`.",
+  "type": "object",
+  "required": ["project_type", "workspace", "roles", "current_phase"],
+  "properties": {
+    "project_type": { "enum": ["greenfield", "brownfield", "quick"] },
+    "feature": { "type": "string", "description": "one-line description of what is being built" },
+    "started_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "workspace": { "type": "string", "description": "UUID of the project workspace (CMUX_WORKSPACE_ID). Pass as --workspace on EVERY surface op." },
+    "orchestrator_surface": { "type": "string", "description": "UUID of the orchestrator's own pane (never send prompts here)" },
+    "roles": {
+      "type": "object",
+      "description": "role -> surface identity. Store the surface UUID (events/session routing needs it; surface:N refs renumber).",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["surface_uuid", "engine"],
+        "properties": {
+          "surface_uuid": { "type": "string" },
+          "surface_ref": { "type": "string", "description": "convenience ref (surface:N); may go stale, re-resolve from the UUID" },
+          "engine": { "enum": ["claude", "agy"] },
+          "model": { "type": "string" },
+          "session_id": { "type": "string", "description": "claude session UUID from ~/.cmuxterm/claude-hook-sessions.json — enables `claude --resume <id>` after a crash" },
+          "status": { "enum": ["spawning", "idle", "busy", "blocked", "paused", "crashed", "closed"] }
+        }
+      }
+    },
+    "current_phase": {
+      "type": "string",
+      "description": "current phase id",
+      "examples": ["analysis.brainstorm", "planning.prd", "solution.architecture", "implement.story"]
+    },
+    "phases": {
+      "type": "object",
+      "description": "phase id -> completion record",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "status": { "enum": ["pending", "running", "awaiting_approval", "done", "skipped"] },
+          "artifact": { "type": "string" },
+          "approved_by": { "type": ["string", "null"] },
+          "approved_at": { "type": ["string", "null"], "format": "date-time" }
+        }
+      }
+    },
+    "sprint": {
+      "type": "object",
+      "properties": {
+        "current_story": { "type": "string" },
+        "story_index": { "type": "integer" },
+        "review_cycles_used": { "type": "integer" }
+      }
+    },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  },
+  "examples": [
+    {
+      "project_type": "greenfield",
+      "feature": "TideMark — habit and streak tracker",
+      "workspace": "891DDDE2-BED7-41B1-A329-286DCDE69B91",
+      "orchestrator_surface": "270D9B29-3C7E-4DF1-B41D-33CA52F0CFD1",
+      "roles": {
+        "pm":  { "surface_uuid": "A1B2C3D4-0000-0000-0000-000000000001", "surface_ref": "surface:31", "engine": "claude", "model": "sonnet", "status": "idle" },
+        "dev": { "surface_uuid": "A1B2C3D4-0000-0000-0000-000000000005", "surface_ref": "surface:35", "engine": "claude", "model": "opus", "session_id": "2dbd3c99-0fad-49dd-8086-5e8fcd5b8fbc", "status": "busy" },
+        "reviewer": { "surface_uuid": "A1B2C3D4-0000-0000-0000-000000000006", "surface_ref": "surface:36", "engine": "agy", "status": "idle" }
+      },
+      "current_phase": "implement.story",
+      "phases": {
+        "planning.prd": { "status": "done", "artifact": "prd.md", "approved_by": "human", "approved_at": "2026-06-09T18:00:00Z" }
+      },
+      "sprint": { "current_story": "3.1", "story_index": 7, "review_cycles_used": 1 }
+    }
+  ]
+}

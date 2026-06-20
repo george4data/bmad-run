@@ -1,0 +1,366 @@
+# Orchestration Manual — exact cmux recipes
+
+This file is authoritative for how the orchestrator talks to cmux. Use these
+recipes verbatim (substitute the bracketed values). All commands assume cmux is
+on PATH and `CMUX_WORKSPACE_ID` is set (cmux sets it automatically inside its
+terminals; the orchestrator inherits it).
+
+Refs vs UUIDs: cmux accepts short refs (`window:1`, `workspace:2`, `surface:3`)
+or UUIDs. Capture UUIDs when you spawn (pass `--id-format both`) and store them
+in `.bmad/run-state.json` so refs surviving renumbering doesn't bite you.
+
+---
+
+## R0. Discover where you are
+
+```bash
+cmux identify --no-caller --id-format both     # current window/workspace/surface
+cmux list-workspaces
+cmux list-panes
+cmux list-pane-surfaces
+```
+
+The orchestrator's own surface is `CMUX_SURFACE_ID`. Don't send prompts to
+yourself.
+
+---
+
+## R0b. The cmux hierarchy (get this right or layout breaks)
+
+```
+Window
+ └── Workspace      <- a sidebar entry; the UI calls these "tabs". ⌘1–⌘9 to jump.
+      └── Pane      <- a split region (⌘D right / ⌘⇧D down)
+           └── Surface  <- a tab WITHIN a pane (its own little tab strip)
+                └── Panel <- terminal or browser content
+```
+
+Key consequences for layout:
+- **One workspace == one project** (sidebar tabs are projects, not phases). All
+  agents live as panes in the SAME workspace the orchestrator runs in. Never
+  create a second workspace for a phase — see R1.
+- **Agents = panes** (visible side-by-side / stacked splits) so the human can
+  watch them all at once. Panes idle between phases; they are NOT torn down.
+- **Surfaces (in-pane tabs)** are for secondary views of one agent (e.g. a log tab
+  or a browser tab beside that agent's session) — not for separate agents.
+- `--workspace` targets a sidebar tab; `--pane`/`--surface` target regions inside it.
+- All layout verbs take `--focus false` — NEVER steal the human's focus while
+  building layout in the background.
+
+## R1. The layout — agents are split panes in the PROJECT'S workspace
+
+**One workspace == one project** (the sidebar lists projects you run in parallel).
+The orchestrator already runs inside the project's workspace, so build all agents
+as visible split PANES in **that same workspace** — never spin a second workspace.
+Lay them out as a 3×2 grid (≤3 columns, wrapping):
+
+```
+Workspace: <project>
+┌────────────┬───────┬─────────┬──────────┐
+│ orchestr.  │ PM    │ Analyst │ Architect │   (orchestrator keeps the far-left pane)
+│ (you)      ├───────┼─────────┼──────────┤
+│            │ UX    │ Dev     │ Reviewer  │
+└────────────┴───────┴─────────┴──────────┘
+```
+
+> **Do NOT build the grid with `new-workspace --layout` or `--command`.** A pane
+> whose `command` launches `claude`/`agy` becomes a cmux *agent* surface and is not
+> reliably drivable as a terminal. Instead make plain TERMINAL panes with
+> `new-split`, then TYPE the engine in with `cmux send "claude"` + Enter (the
+> proven-drivable path). And see R1c — every op needs `--workspace`.
+
+Build it with `scripts/layout.sh grid` (or a phase subset: `brainstorm|design|dev`).
+It splits panes off the orchestrator's own pane (only the first split shrinks it),
+launches each engine by typing it in, switches model, loads persona, renames tabs,
+sets status, and prints `WORKSPACE=` + a `ROLE=/SURFACE=` line per agent. Manual:
+
+```bash
+WS="$CMUX_WORKSPACE_ID"
+# top row (first split off the orchestrator; rest subdivide the agent area):
+A=$(cmux new-split right --workspace "$WS" --surface "$CMUX_SURFACE_ID" --focus false --id-format both)
+B=$(cmux new-split right --workspace "$WS" --surface <A-ref> --focus false --id-format both)
+# ... then split DOWN from each column for row 2. Capture each new surface ref.
+cmux send --workspace "$WS" --surface <ref> 'claude'; cmux send-key --workspace "$WS" --surface <ref> Enter
+```
+
+## R1c. Surface addressing — ALWAYS pass `--workspace` (hard rule)
+
+cmux surface refs (`surface:N`) are **reused across workspaces**, and a bare UUID
+without context also fails. Every surface op (`send`, `send-key`, `read-screen`,
+`rename-tab`, `set-status`, `new-split --surface`) MUST carry `--workspace <ws>`
+(or `--window`). If you omit it, cmux errors with the **misleading** message
+**`invalid_params: Surface is not a terminal`** — that almost always means "handle
+didn't resolve in this context", NOT that the surface is non-terminal. Store the
+owning workspace alongside each surface in run-state and pass it every time. The
+helper scripts auto-include `--workspace "$CMUX_WORKSPACE_ID"`.
+
+Layout knobs you may use:
+- Stack vs side-by-side: `new-split down` (stacked, good for a log/reviewer under
+  dev) vs `new-split right` (side-by-side).
+- Rebalance/zoom is a human UI action; for automation just place panes and leave
+  sizing to the user. If you must resize: `cmux resize-pane --pane <ref> -R --amount <n>`.
+- Reorder panes/surfaces: `cmux reorder-surface` / `cmux move-surface`.
+- A secondary view for one agent (e.g. browser next to Reviewer): add a SURFACE in
+  that agent's pane, not a new pane: `cmux new-surface --pane <ref> --type browser --focus false`.
+
+## R1b. Launch the role's CLI in its surface
+
+```bash
+cmux send --surface <surface-ref> 'claude'      # or 'agy'
+cmux send-key --surface <surface-ref> Enter
+```
+
+Model/flags come from team.json. After the TUI boots (await_idle, R3), switch
+model and load persona (always with `--workspace`, R1c):
+- **claude:** `/model <alias>` accepts an argument directly —
+  `cmux send --workspace <ws> --surface <ref> '/model opus'` + Enter. Use the
+  ALIASES opus/sonnet/haiku (pinned ids may not work via the slash command).
+- **agy:** there is NO model flag/slug — `/model` only opens a picker. Select by
+  index from the top: open it, press Up enough to clamp to the top, then Down to
+  `picker_index-1`, then Enter:
+  ```bash
+  cmux send     --workspace <ws> --surface <ref> '/model'; cmux send-key --workspace <ws> --surface <ref> Enter
+  for i in $(seq 1 12); do cmux send-key --workspace <ws> --surface <ref> Up; done   # clamp to top
+  # then Down (picker_index-1) times, then:
+  cmux send-key --workspace <ws> --surface <ref> Enter
+  ```
+  (`scripts/layout.sh` does all of this from `team.json`'s `model`/`picker_index`.)
+- Persona: `cmux send --workspace <ws> --surface <ref> '<persona_skill>'` + Enter
+
+Name the tab so the sidebar is readable:
+`cmux rename-tab --surface <ref> "PM (John)"`  (or `rename-workspace` for the group).
+Set a per-role status badge: `cmux set-status role "PM" --surface <ref>`.
+
+Use `scripts/spawn_role.sh <role> <engine> <cwd> [model] [persona] [workspace]`
+which wraps spawn+launch+model+persona+rename and writes the surface UUID into
+run-state. Use `scripts/layout.sh <phase>` to build a whole phase workspace at once.
+
+---
+
+## R2. send_prompt — type a prompt into a live agent
+
+Short prompt (no tricky characters). Note the mandatory `--workspace` (R1c):
+
+```bash
+cmux send     --workspace <ws> --surface <ref> "Your prompt text here"
+cmux send-key --workspace <ws> --surface <ref> Enter
+```
+
+Long or multi-line prompt — DO NOT paste it raw (newlines/escaping break TUIs and
+some send Enter mid-text). Instead write a file and tell the agent to read it:
+
+```bash
+# Write IN-TREE (.bmad/prompts), not /tmp, so the agent doesn't get an
+# "outside workspace" read prompt. NO suffix after the X's (macOS mktemp returns
+# `…XXXXXX.md` literally). Prefer the helper, which handles all of this.
+mkdir -p .bmad/prompts
+PROMPT_FILE="$(mktemp .bmad/prompts/bmad-prompt.XXXXXX)"
+cat > "$PROMPT_FILE" <<'EOF'
+<the long multi-line prompt / digest / relayed findings>
+EOF
+cmux send     --workspace <ws> --surface <ref> "Read the instructions in $PROMPT_FILE and act on them."
+cmux send-key --workspace <ws> --surface <ref> Enter
+```
+
+`scripts/send_prompt.sh <surface> <text-or-@file>` picks short vs file mode
+automatically (always passing ABSOLUTE file paths — the agent pane may have a
+different cwd) AND appends the **sentinel output contract**: the agent is told
+to wrap its final answer between `BMAD_REPLY_BEGIN` and `BMAD_REPLY_END` lines
+(or print `BMAD_BLOCKED: <reason>` if stuck). Markers are plain tokens because
+the TUI's markdown renderer mangles angle-bracket markers (verified). Always use
+the script — the contract is what makes `read_reply.sh` return clean, complete
+answers instead of scraped TUI chrome. Set `BMAD_NO_SENTINEL=1` only for
+fire-and-forget nudges ("continue", "1") where no reply needs parsing.
+
+---
+
+## R3. Turn-completion detection — agent-hook events (claude) + polling (agy)
+
+**Claude roles need NO hook setup** — the cmux Claude wrapper (Claude Code
+integration, on by default) fires `agent.hook.Stop` / `agent.hook.PermissionRequest`
+/ `agent.hook.SessionEnd` events the instant state changes, and registers each
+session in `~/.cmuxterm/claude-hook-sessions.json` (session → surfaceId,
+workspaceId, lifecycle running/idle/needsInput). Verified facts the implementation
+relies on:
+
+- Events carry `session_id` but `surface_id` is null → resolve surface→session
+  via the sessions file. Store each role's **surface UUID** in run-state (the
+  sessions file keys by UUID, not `surface:N` refs).
+- The events stream redacts `tool_input`; the FULL `toolInputJSON` for a
+  permission request is in `~/.cmuxterm/workstream.jsonl` (match by session /
+  requestId). Classify §5 decisions from that, not from screen text.
+- `cmux events` IGNORES a closed pipe (EPIPE) — naive piping orphans one
+  listener per call. `await_idle.sh` runs it against a FIFO with the PID
+  captured and kills it on exit. Do not hand-roll event consumption; use the
+  script.
+- Heartbeat frames (~15s) keep the stream non-silent so deadline checks always
+  run; heartbeats do NOT count toward `--limit`.
+- Caveat: a session resumed by cmux after an app relaunch may come back WITHOUT
+  hook wiring (bare `claude --resume`). `await_idle.sh` auto-falls back to
+  polling when no session is registered for the surface; preflight warns.
+
+**agy roles have no hook integration** (not in cmux's support matrix) — they
+always use the polling path: screen-marker heuristics in `await_idle.sh`,
+2s interval, 2 consecutive idle reads.
+
+**Never read the substantive reply until idle is confirmed.**
+
+`scripts/await_idle.sh <surface> [timeout_seconds]` implements: start event
+listener in background, poll in foreground, and return with an exit code:
+
+- **0 idle** — turn complete; read the reply (R4).
+- **3 needs_input** — the agent paused on a permission/confirmation prompt. This
+  is the #1 cause of apparent "hangs": a sub-agent is its OWN `claude`/`agy`
+  session with its OWN prompts, and it sits there until you answer. On exit 3:
+  read the screen, classify per SKILL §5, send the keystroke (`answer_prompt`,
+  R5), then call `await_idle` again. Loop until you get 0.
+- **2 timeout** — do NOT assume done; surface to the human.
+
+So the per-turn pattern is:
+```bash
+while :; do
+  bash "$BR/scripts/await_idle.sh" "$REF" 600; rc=$?
+  case $rc in
+    0) break ;;                                   # done
+    3) # answer the prompt, then keep waiting
+       SCREEN="$(cmux read-screen --workspace "$WS" --surface "$REF" --lines 20)"
+       # classify (SKILL §5); for a safe action send the approve key:
+       cmux send --workspace "$WS" --surface "$REF" '1' ;;   # e.g. "1. Yes" (send, NOT send-key)
+    2) notify_human "agent stuck"; break ;;
+  esac
+done
+```
+
+---
+
+## R4. read_reply — read what the agent produced
+
+```bash
+# Recent screen (note mandatory --workspace, R1c):
+cmux read-screen --workspace <ws> --surface <ref> --lines 60
+# Full scrollback when you need the whole answer / a long artifact dump:
+cmux read-screen --workspace <ws> --surface <ref> --scrollback --lines 400
+```
+
+`scripts/read_reply.sh <surface> [lines]` is sentinel-aware: it returns the LAST
+`BMAD_REPLY_BEGIN`…`BMAD_REPLY_END` block (clean text, no TUI chrome), a
+`BMAD_BLOCKED: <reason>` line verbatim (react to it!), or the raw screen as
+fallback when no markers are present (agy without the contract, human turns).
+Use generous `lines` (default 200, scrollback) so the whole block is in range.
+
+For artifacts, ALWAYS prefer reading the file from disk (the agent wrote
+`prd.md` etc.) rather than the screen — the reply block is for conversational
+content and findings only.
+
+---
+
+## R5. answer_prompt — respond to a sub-agent's permission/confirmation prompt
+
+When `read-screen` shows the agent is asking permission (Claude tool-use prompt,
+agy confirmation), classify it per SKILL.md Section 5, then send the keystroke
+the TUI expects.
+
+Claude Code tool-permission prompt (typical): options like
+"1. Yes  2. Yes, and always allow…  3. No".
+
+> **`send-key` takes NAMED keys only** (Enter, Up, Down, Tab, Escape) — passing a
+> character like `1` or `y` errors with `invalid_params: Unknown key` (verified).
+> Characters go through `cmux send` (no Enter needed for menu digits).
+
+```bash
+# Approve once (option 1) — send the CHARACTER via `send`:
+cmux send --workspace <ws> --surface <ref> '1'
+# y/n prompts:
+cmux send --workspace <ws> --surface <ref> 'y'
+# Arrow-key menus (named keys via send-key):
+cmux send-key --workspace <ws> --surface <ref> Down
+cmux send-key --workspace <ws> --surface <ref> Enter
+```
+
+> **NEVER select a persistent-grant option** ("Yes, and always allow…", "don't ask
+> again") — those write a permanent allow rule. Only the human may grant those
+> (via Feed or by typing in the pane). The orchestrator sends '1' (once) only.
+
+agy confirmation prompts: similar — read the on-screen options and send the
+matching key. If YOLO/`--dangerously-skip-permissions` was set for that role in
+team.json, there will be no prompt.
+
+If you classify the action as "ask the human" (destructive/out-of-scope):
+
+```bash
+cmux notify --title "Approval needed" --body "<agent> wants to: <action>"
+# block until the human responds to you, then send the corresponding key
+```
+
+If you cannot parse the prompt, do not send anything — show it to the human
+verbatim and wait.
+
+---
+
+## R6. Human console / surfacing to the human
+
+- Formatted artifact view with live reload:
+  `cmux markdown open <path> --focus true`
+- Desktop + sidebar notification:
+  `cmux notify --title "<t>" --subtitle "<s>" --body "<b>" --surface <ref>`
+- Live status per role (shows in sidebar):
+  `cmux set-status role "implementing" --surface <ref> --color "#3b82f6"`
+  `cmux clear-status role --surface <ref>`
+- Progress bar for the whole run:
+  `cmux set-progress 0.45 --label "Architecture review"`
+  `cmux clear-progress`
+- Log a coordination event:
+  `cmux log --level info --source bmad-run "Phase planning complete" `
+
+---
+
+## R7. Relay pattern (agent A → orchestrator → agent B)
+
+Agents never see each other's panes. To pass A's output to B:
+
+```bash
+A_REPLY="$(scripts/read_reply.sh <A-surface> 200)"
+# digest/trim A_REPLY yourself (you're the cheap routing model), then:
+scripts/send_prompt.sh <B-surface> "@-" <<EOF
+Context from {A's role}:
+$A_REPLY
+
+As {B's role}, do: ...
+EOF
+```
+
+Keep each relayed digest tight — you control every agent's context window, so
+don't dump raw scrollback between them.
+
+---
+
+## R8. Teardown / pause (single project workspace)
+
+All agents are panes in the ONE project workspace, so teardown is per-pane:
+
+- Pause a role (keep it alive for resume): stop sending to it; record `paused`
+  in run-state. Idle panes cost nothing — prefer pausing over closing, since a
+  closed pane loses the agent's session context.
+- Close a single agent's pane only when its role is finished for the whole
+  project (e.g. Analyst after planning is approved):
+  `cmux close-surface --workspace <ws> --surface <ref>`
+- NEVER call `close-workspace` on the project workspace — it hosts the
+  orchestrator and the human's terminal.
+- Never close a surface with unsaved or unapproved work, or mid-turn activity.
+  Verify with `read-screen` first.
+- Keep `scrummaster`/`dev`/`reviewer` panes open across the whole implementation
+  phase (reused every story); only close them at project end or on request.
+
+---
+
+## Failure handling quick table
+
+| Symptom | Action |
+|---|---|
+| `await_idle` times out | notify human; do not assume completion |
+| `invalid_params: Surface is not a terminal` | usually a missing context, NOT a real non-terminal: re-issue with `--workspace <ws> --surface <ref>` (R1c). Only if it persists with correct workspace was the surface launched via `--command`/`--layout` (rebuild it as a plain terminal + `send` the engine) |
+| surface ref invalid after resume | re-resolve via `cmux list-pane-surfaces --workspace <ws>`; update run-state |
+| agent crashed (shell prompt instead of TUI) | respawn via R1, replay last prompt, note in log |
+| permission prompt unparseable | surface verbatim to human, block |
+| event stream drops | `--reconnect` + `--cursor-file`; polling fallback covers gap |
+| two agents need to talk "directly" | they can't — use R7 relay |
