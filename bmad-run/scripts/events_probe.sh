@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # events_probe.sh [timeout_seconds]
 #
+# DEV / DIAGNOSTIC TOOL — NOT part of the runtime and NOT shipped by install.sh.
+# Used to inspect cmux agent-hook events while developing await_idle.sh. Safe to
+# run by hand; the orchestrator never calls it.
+#
 # Verification probe for event-driven turn detection. Listens for the next
 # agent.hook.Stop / agent.hook.PermissionRequest event and prints its routing
 # fields (surface_id, workspace_id, session_id, cwd, tool_name) so we can

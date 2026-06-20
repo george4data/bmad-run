@@ -43,14 +43,24 @@ if [ "$want_claude" -eq 0 ] && [ "$want_agy" -eq 0 ]; then
   exit 1
 fi
 
+# Dev-only files that must NOT ship inside the installed skill (diagnostics,
+# not part of the runtime). Matched by basename under scripts/.
+DEV_ONLY="events_probe.sh"
+
 install_to() {
   local base="$1" dest="$1/$SKILL_NAME"
   mkdir -p "$base"
   rm -rf "$dest"
-  mkdir -p "$dest"
+  mkdir -p "$dest/scripts" "$dest/references"
   cp "$SRC_DIR/SKILL.md" "$dest/"
-  cp -R "$SRC_DIR/scripts" "$dest/"
-  cp -R "$SRC_DIR/references" "$dest/"
+  # Copy runtime scripts, skipping dev-only diagnostics.
+  for f in "$SRC_DIR"/scripts/*; do
+    case "$(basename "$f")" in
+      $DEV_ONLY) continue ;;
+    esac
+    cp "$f" "$dest/scripts/"
+  done
+  cp -R "$SRC_DIR"/references/. "$dest/references/"
   chmod +x "$dest"/scripts/*.sh 2>/dev/null || true
   echo "  installed -> $dest"
 }
@@ -77,7 +87,9 @@ Done. Next:
   1) Ensure BMAD is installed in your project:  npx bmad-method install
   2) (optional) create .bmad/team.json or let /bmad-run scaffold it
   3) cd into your project, launch your orchestrator CLI (claude or agy)
-  4) run:  /bmad-run    (or ask it to "run the bmad workflow")
+  4) run:  /bmad-run        (supervised — confirms gates with you)
+      or:  /bmad-run auto   (unattended — self-approves gates; pauses only for
+                             cloud/infra, publish/push, secrets, destructive ops)
 
 Some CLIs require enabling skills in settings and/or a window reload before
 new skills appear.

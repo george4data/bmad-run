@@ -1,3 +1,18 @@
-bmad-run-skill.zip
+# macOS
+.DS_Store
+
+# Python
 __pycache__/
 *.pyc
+
+# Local Claude Code settings (per-developer; not part of the project)
+.claude/settings.local.json
+
+# Build artifacts
+bmad-run-skill.zip
+
+# Runtime state the orchestrator writes into a TARGET project. Listed here so a
+# stray copy in this repo is ignored; it is never committed.
+.bmad/run-state.json
+.bmad/autonomy
+.bmad/prompts/
