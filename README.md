@@ -130,30 +130,57 @@ Cross-vendor dev/review needs both `claude` and `agy`.
 
 ## Install
 
-Clone this repo, then run the installer from the skill directory:
+**Clone this repo OUTSIDE the project you want to orchestrate, then `cd` into that
+project and run the installer by its full path.** The installer reads from where
+the script lives and writes to your **current directory** — so the clone location
+and the install target are two different places, and cwd is what picks the target.
 
 ```bash
-git clone https://github.com/george4data/bmad-run.git
-cd bmad-run/bmad-run
+# 1. Clone somewhere neutral — NOT inside your project
+git clone https://github.com/george4data/bmad-run.git ~/tools/bmad-run
 
-./install.sh                  # auto-detect claude/agy; project scope (./.claude/skills, ./.agy/skills)
-./install.sh --global         # user scope (~/.claude/skills, ~/.agy/skills) — once, for all projects
-./install.sh --target both    # force both CLIs
+# 2. cd into the project you want to orchestrate
+cd /path/to/your-project
+
+# 3. Install FROM there, calling the script by path
+bash ~/tools/bmad-run/bmad-run/install.sh                # auto-detect claude/agy
+bash ~/tools/bmad-run/bmad-run/install.sh --global       # user scope, all projects
+bash ~/tools/bmad-run/bmad-run/install.sh --target both  # force both CLIs
 ```
 
-> ⚠️ Run `./install.sh` **from the project you want to orchestrate** (or pass
-> `--global`). A project-scope install also writes the cmux auto-approval hook +
+Note the doubled path segment — `~/tools/bmad-run/` is the repo, and the skill
+itself lives in `bmad-run/` inside it, so `install.sh` sits two levels down.
+
+> ⚠️ **Don't clone into your project.** The installer copies the skill into
+> `./.claude/skills/` (and/or `./.agy/skills/`) relative to your cwd; a clone
+> sitting inside the project adds a nested git repo and a duplicate copy of the
+> whole source tree to it. Keep the clone in `~/tools`, `~/src`, or anywhere else
+> outside — one clone serves every project you install into.
+
+> ⚠️ **cwd selects the project**, not the clone. Running `install.sh` while sitting
+> in the cloned repo installs the skill *into the clone*, which does nothing for
+> your project. A project-scope install also writes the cmux auto-approval hook +
 > allow/ask/deny lists into that project's `.claude/settings.local.json`. After
 > install (or whenever preflight says settings changed), open `/hooks` once inside
 > the claude session — or restart the CLI — so the hook loads.
+
+**Updating later:** `git pull` in the clone, then re-run step 3 in each project
+(the installer replaces the installed skill in place). Note that this refreshes the
+*skill*, never a project's `.bmad/team.json` — see
+[Upgrading a project created before effort support](#upgrading-a-project-created-before-effort-support).
 
 ## Setup & first run
 
 ```
 ONE TIME      install cmux, claude, (agy), node
-PER PROJECT   ./install.sh  →  npx bmad-method install  →  (edit .bmad/team.json)
+              git clone bmad-run  →  ~/tools/bmad-run   (outside any project)
+PER PROJECT   cd <project>  →  bash ~/tools/bmad-run/bmad-run/install.sh
+                            →  npx bmad-method install  →  (edit .bmad/team.json)
 PER RUN       cmux <project>  →  claude  →  /bmad-run    (or /bmad-run auto)
 ```
+
+Every per-project step runs with **your project as cwd** — the clone is only ever
+referenced by path.
 
 1. **Install the BMAD framework** in your project (creates `.bmad/` and the
    `bmad-*` skills the orchestrator drives):
@@ -189,34 +216,59 @@ First-run sequence the orchestrator performs:
 
 ## Configure roles — `.bmad/team.json`
 
-Maps each role to a CLI engine + model. `/bmad-run` scaffolds a default if it's
-missing (full schema + a self-documenting `_model_reference` block in
+Maps each role to a CLI engine + model + **reasoning effort**. `/bmad-run`
+scaffolds a default if it's missing (full schema + a self-documenting
+`_model_reference` block in
 [`bmad-run/references/team.schema.json`](bmad-run/references/team.schema.json)).
-Keep the **orchestrator** cheap (Gemini Flash or Haiku) — it only routes.
+Keep the **orchestrator** cheap and low-effort — it only routes.
 
-Model selection differs per engine:
+`model` and `effort` are applied as **launch flags** (`--model` / `--effort`) when
+each role's CLI is spawned. That's why pinned IDs work here (claude's `/model`
+slash command is alias-only) and it's the only way to pin effort at spawn:
 
-- **claude roles** — use an **alias** (`opus` / `sonnet` / `haiku` / `opusplan` /
-  `default`); aliases switch reliably via `/model`, pinned IDs may not. Pinned IDs
-  (`claude-opus-4-8`, `claude-sonnet-4-6`, `claude-haiku-4-5`, …) are also accepted
-  and are stable/reproducible.
-- **agy roles** — agy has **no model flag**; `/model` opens a picker. Set
-  `picker_index` (1-based, top = 1); the `model` string is just a documentation label.
-- **Omit `model`** to use that CLI's default (no `/model` is sent).
+- **claude roles** — any pinned ID (`claude-opus-5`, `claude-sonnet-5`,
+  `claude-haiku-4-5`, `claude-fable-5`, …) or alias (`opus`/`sonnet`/`haiku`/
+  `fable`/`opusplan`/`default`). Append `[1m]` for the 1M-context variant:
+  `"claude-opus-5[1m]"`. Effort: `low|medium|high|xhigh|max`.
+- **agy roles** — any ID from `agy models` (e.g. `gemini-3.6-flash-high`,
+  `gemini-3.1-pro-high`, `claude-opus-4-6-thinking`). agy bakes effort into the
+  Gemini slug, so `"model": "gemini-3.6-flash"` + `"effort": "high"` resolves to
+  `gemini-3.6-flash-high`. Effort: `low|medium|high` (higher clamps to `high`).
+  `picker_index` is deprecated — agy has a real `--model` now.
+- **Omit `model`/`effort`** to use that CLI's defaults.
 
-Example (this is what `init_team.sh` scaffolds):
+**Effort is the main quality dial** — it matters more per-role than model tier.
+`init_team.sh` ships two profiles:
+
+| Role | `init_team.sh` (balanced) | `init_team.sh --max` | Why |
+|---|---|---|---|
+| architect | `claude-opus-5` + **xhigh** | same | one-shot decisions everything downstream inherits |
+| dev | `claude-opus-5` + **high** | same | many turns per story; xhigh is slow/costly there |
+| pm | `claude-opus-5` + high | same | PRD quality gates the whole run |
+| analyst | `claude-sonnet-5` + medium | `claude-opus-5` + high | elicitation is dialogue-bound — most turns ask, not reason |
+| ux | `claude-sonnet-5` + medium | `claude-opus-5` + **xhigh** | max spends here because the UX spec is built from, not just discussed |
+| scrummaster | `claude-sonnet-5` + medium | `claude-sonnet-5` + high | runs `bmad-create-story`, which writes the context Dev implements from — never the place to save money |
+| reviewer | `gemini-3.6-flash-high` (agy) | same | adversarial read, different vendor |
+| orchestrator | `claude-haiku-4-5` | same | routing only, in both profiles |
+
+Pick `--max` when the domain is unfamiliar or the UX *is* the product; balanced
+otherwise. Neither profile makes the scrummaster cheap: despite the name, it
+authors story context rather than just tracking status.
+
+Example — this is what `init_team.sh --max` scaffolds (the balanced profile
+differs only in the analyst/ux/scrummaster rows above):
 
 ```json
 {
-  "orchestrator": { "engine": "claude", "model": "haiku", "switch_model_in_session": true },
+  "orchestrator": { "engine": "claude", "model": "claude-haiku-4-5", "switch_model_in_session": true },
   "roles": {
-    "analyst":     { "engine": "claude", "model": "sonnet", "persona_skill": "bmad-agent-analyst" },
-    "pm":          { "engine": "claude", "model": "sonnet", "persona_skill": "bmad-agent-pm" },
-    "architect":   { "engine": "claude", "model": "opus",   "persona_skill": "bmad-agent-architect" },
-    "ux":          { "engine": "claude", "model": "sonnet", "persona_skill": "bmad-agent-ux-designer" },
-    "scrummaster": { "engine": "claude", "model": "haiku",  "persona_skill": "bmad-agent-dev" },
-    "dev":         { "engine": "claude", "model": "opus",   "persona_skill": "bmad-agent-dev" },
-    "reviewer":    { "engine": "agy",    "model": "Gemini 3.5 Flash (Medium)", "picker_index": 1,
+    "analyst":     { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-analyst" },
+    "pm":          { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-pm" },
+    "architect":   { "engine": "claude", "model": "claude-opus-5",   "effort": "xhigh",  "persona_skill": "bmad-agent-architect" },
+    "ux":          { "engine": "claude", "model": "claude-opus-5",   "effort": "xhigh",  "persona_skill": "bmad-agent-ux-designer" },
+    "scrummaster": { "engine": "claude", "model": "claude-sonnet-5", "effort": "high",   "persona_skill": "bmad-agent-dev" },
+    "dev":         { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-dev" },
+    "reviewer":    { "engine": "agy",    "model": "gemini-3.6-flash-high", "effort": "high",
                      "launch_flags": ["--sandbox", "--dangerously-skip-permissions"], "yolo": true }
   },
   "max_review_cycles": 3,
@@ -224,6 +276,31 @@ Example (this is what `init_team.sh` scaffolds):
                 "max_autonomous_minutes": 120, "max_total_review_cycles": 20 }
 }
 ```
+
+Check a config before a run — preflight does this automatically, and a bad model
+ID does **not** fail a launch (the CLI boots on something else), so this is worth
+running after any edit:
+
+```bash
+bash bmad-run/scripts/check_models.sh .bmad/team.json
+```
+
+### Upgrading a project created before effort support
+
+`init_team.sh` never overwrites an existing `.bmad/team.json`, so **installing a
+newer bmad-run does not upgrade a project's team config** — an older file keeps
+working, silently running every role at its model's default depth. A pre-effort
+config is still *valid* (aliases resolve, nothing errors), which is exactly why
+`check_models.sh` calls it out as `LEGACY CONFIG` rather than letting it pass.
+
+```bash
+mv .bmad/team.json .bmad/team.json.bak
+bash <skill-dir>/scripts/init_team.sh --max      # or omit --max for balanced
+```
+
+Then re-apply any local edits from the `.bak` (autonomy budgets, `max_review_cycles`,
+custom `launch_flags`). Signs you're on a legacy config: no `effort` key on any
+role, bare aliases like `"model": "opus"`, or a reviewer with `picker_index`.
 
 The agy reviewer defaults to sandboxed + skip-permissions: it only reads code and
 writes findings, and agy has no cmux hook/Feed integration, so this avoids
@@ -279,13 +356,13 @@ the auto-mode wall-clock budget).
 ## Repository layout
 
 ```
-.                                # project root (this repo)
+.                                # the CLONE (keep it outside your projects)
 ├── README.md                    # you are here
 ├── LICENSE                      # MIT
 ├── CONTRIBUTING.md              # dev setup, how to test the scripts
 └── bmad-run/                    # the installable skill (install.sh copies this)
     ├── SKILL.md                 # orchestrator brain (the prompt the CLI loads)
-    ├── install.sh               # installs the skill into claude/agy skill dirs
+    ├── install.sh               # copies this dir into the CWD's .claude/.agy skills
     ├── references/
     │   ├── orchestration.md     # exact cmux command recipes (authoritative)
     │   ├── bmad-phases.md       # phase -> trigger -> artifact -> gate map
@@ -293,8 +370,10 @@ the auto-mode wall-clock budget).
     │   ├── team.schema.json     # .bmad/team.json schema + example
     │   └── run-state.schema.json# resumable orchestrator state schema
     └── scripts/
-        ├── preflight.sh         # env + BMAD install check; writes auto-approval hook
-        ├── init_team.sh         # write default team.json (incl. autonomy block)
+        ├── preflight.sh         # env + BMAD install + model/effort check; writes hook
+        ├── init_team.sh         # write default team.json (--max for Opus everywhere)
+        ├── model_flags.sh       # (engine, model, effort) -> --model/--effort flags
+        ├── check_models.sh      # validate every role's model/effort before spawning
         ├── resolve_autonomy.sh  # resolve + persist supervised|auto for the run
         ├── setup_project_hooks.sh # write the allow/ask/deny lists + PreToolUse hook
         ├── approve_cmux_loops.py # the PreToolUse Layer-B guard

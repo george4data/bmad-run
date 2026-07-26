@@ -66,9 +66,13 @@ else
   FAIL=1
 fi
 
-# team.json (soft — init_team.sh can create it)
+# team.json (soft — init_team.sh can create it) + model/effort sanity.
+# A bad model ID does NOT fail a launch (the CLI boots and runs on something
+# else), so validating here is what keeps a whole run off the wrong model.
 if [ -f ".bmad/team.json" ]; then
   ok ".bmad/team.json present"
+  PF_DIR="$(cd "$(dirname "$0")" && pwd)"
+  [ -f "$PF_DIR/check_models.sh" ] && bash "$PF_DIR/check_models.sh" ".bmad/team.json" || true
 else
   warn ".bmad/team.json missing — will offer to create a default (init_team.sh)."
 fi

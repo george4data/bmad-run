@@ -1,27 +1,41 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": ".bmad/team.json",
-  "description": "Maps BMAD roles to a CLI engine + model. Read by /bmad-run at startup. The 'model' field on any role or the orchestrator is sent verbatim to that CLI via /model, so any value the CLI accepts is valid: a pinned ID, a short alias, or (for agy) a Gemini/other string.",
+  "description": "Maps BMAD roles to a CLI engine + model + reasoning effort. Read by /bmad-run at startup. 'model' and 'effort' are applied as LAUNCH FLAGS (--model/--effort) when the role's CLI is started, so any value that CLI accepts is valid — including pinned IDs, which the /model slash command does not reliably accept.",
   "_model_reference": {
-    "note": "Not validated by the schema — informational. Set whatever the target CLI accepts in any 'model' field.",
-    "claude_pinned_ids": {
-      "claude-opus-4-8": "most capable; 1M context, adaptive thinking",
-      "claude-opus-4-7": "previous-gen Opus; 1M context",
-      "claude-opus-4-6": "older Opus; 128K max output",
-      "claude-sonnet-4-6": "best speed/intelligence balance (good default for dev/authoring)",
-      "claude-haiku-4-5": "fastest + cheapest (good for the orchestrator loop)",
-      "claude-haiku-4-5-20251001": "dated/pinned Haiku variant"
+    "note": "Not validated by the schema — informational. Set whatever the target CLI accepts. Verify a claude model with `claude -p hi --model <id>`; list agy's with `agy models`.",
+    "how_applied": "scripts/model_flags.sh turns (engine, model, effort) into launch flags: `claude --model 'claude-opus-5' --effort xhigh`. Launching (not /model) is what makes pinned IDs and effort work at spawn time. To change either mid-run, send `/model <x>` and `/effort <level>` into the live session.",
+    "claude_models": {
+      "claude-opus-5": "most capable; 1M context, adaptive thinking — architect/dev",
+      "claude-fable-5": "most capable for the hardest, longest-running tasks",
+      "claude-sonnet-5": "speed/intelligence balance — analyst/ux/authoring",
+      "claude-haiku-4-5": "fastest + cheapest — the orchestrator routing loop",
+      "claude-opus-4-8 | claude-opus-4-7 | claude-opus-4-6": "prior Opus generations, still selectable",
+      "claude-sonnet-4-6": "prior Sonnet generation",
+      "1m_variant": "Append [1m] for the 1M-context variant, e.g. 'claude-opus-5[1m]'. Quote it in shell — model_flags.sh already does."
     },
     "claude_aliases": {
       "opus": "current Opus for your tier (may shift versions over time)",
-      "sonnet": "current Sonnet 4.6",
-      "haiku": "current Haiku 4.5",
+      "sonnet": "current Sonnet",
+      "haiku": "current Haiku",
+      "fable": "current Fable",
       "opusplan": "Opus plans, Sonnet executes",
       "default": "your tier's runtime default; always available"
     },
-    "agy_examples": ["gemini-3.5-flash", "gemini-3.5-pro", "claude-opus-4-6"],
-    "aliases_vs_pinned": "Aliases (opus/sonnet/haiku) are convenient but can silently change which version you get. Pinned IDs (claude-opus-4-8 etc.) are stable. Prefer pinned IDs when you want reproducibility; aliases when you always want the latest.",
-    "omit_model": "If you omit 'model' for a role, that CLI's default model is used (no /model is sent)."
+    "claude_effort": {
+      "values": ["low", "medium", "high", "xhigh", "max"],
+      "meaning": "low = quick/straightforward; medium = balanced; high = comprehensive w/ extensive testing; xhigh = extended reasoning + thorough analysis; max = deepest reasoning.",
+      "guidance": "Effort, not just model tier, is what buys depth. Recommended: architect xhigh (one-shot decisions everything downstream inherits), dev high (many turns per story — xhigh is slow and costly there), pm high, analyst/ux medium, scrummaster medium (it runs bmad-create-story, which assembles the context Dev implements from — not a cheap role despite the name), orchestrator low (routing only). An effort a model doesn't support is ignored, not an error."
+    },
+    "agy_models": {
+      "list_command": "agy models",
+      "current": ["gemini-3.6-flash-high", "gemini-3.6-flash-medium", "gemini-3.6-flash-low", "gemini-3.5-flash-high", "gemini-3.5-flash-medium", "gemini-3.5-flash-low", "gemini-3.1-pro-high", "gemini-3.1-pro-low", "claude-sonnet-4-6", "claude-opus-4-6-thinking", "gpt-oss-120b-medium"],
+      "effort_in_slug": "agy bakes effort into the Gemini model ID (…-high/-medium/-low). Set 'model': 'gemini-3.6-flash' plus 'effort': 'high' and model_flags.sh resolves it to gemini-3.6-flash-high, or name the suffixed ID directly.",
+      "effort_values": ["low", "medium", "high"]
+    },
+    "aliases_vs_pinned": "Aliases (opus/sonnet/haiku) always track the latest but can silently change which version you get. Pinned IDs (claude-opus-5 etc.) are reproducible. Prefer pinned IDs for runs you want to compare.",
+    "omit_model": "Omit 'model'/'effort' for a role to use that CLI's defaults (no flag is passed).",
+    "profiles": "scripts/init_team.sh scaffolds two: BALANCED (default — Sonnet on analyst/ux/scrummaster, Opus on pm/architect/dev) and MAX (`init_team.sh --max` — Opus on every authoring role). The 'examples' block below is the MAX profile verbatim. Both keep the orchestrator on Haiku and neither makes the scrummaster cheap: it runs bmad-create-story, which writes the context Dev implements from."
   },
   "type": "object",
   "required": ["orchestrator", "roles"],
@@ -32,8 +46,9 @@
       "required": ["engine", "model"],
       "properties": {
         "engine": { "enum": ["claude", "agy"] },
-        "model": { "type": "string", "description": "Model sent via /model. Cheap is best here (e.g. claude-haiku-4-5, or gemini-3.5-flash for agy). See _model_reference." },
-        "switch_model_in_session": { "type": "boolean", "default": true }
+        "model": { "type": "string", "description": "Cheap is best here — the orchestrator only routes (e.g. claude-haiku-4-5, or gemini-3.6-flash-low for agy). See _model_reference." },
+        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort for the orchestrator loop. Keep it low — routing is not a reasoning task. agy caps at 'high'." },
+        "switch_model_in_session": { "type": "boolean", "default": true, "description": "The orchestrator is ALREADY running when /bmad-run starts, so it can't be relaunched with flags: it switches itself with the in-session `/model <x>` and `/effort <level>` slash commands. Roles, which are spawned fresh, use launch flags instead." }
       }
     },
     "roles": {
@@ -94,9 +109,10 @@
       "required": ["engine"],
       "properties": {
         "engine": { "enum": ["claude", "agy"] },
-        "model": { "type": "string", "description": "For claude: an ALIAS (opus/sonnet/haiku) sent via `/model` — aliases switch reliably; pinned ids may not via the slash command. For agy: the picker LABEL for documentation (agy has no model flag; selection is by picker_index). Omit for the CLI default. See _model_reference." },
-        "picker_index": { "type": "integer", "minimum": 1, "description": "agy only: 1-based position in agy's `/model` picker (top = 1). The orchestrator opens the picker, clamps to the top, then steps down to this index — deterministic regardless of current selection. E.g. 'Gemini 3.5 Flash (Medium)' is index 1." },
-        "launch_flags": { "type": "array", "items": { "type": "string" } },
+        "model": { "type": "string", "description": "Model ID or alias, passed as `--model` when the role's CLI is launched. Pinned IDs work here (claude-opus-5, 'claude-opus-5[1m]', gemini-3.6-flash-high) as do claude aliases (opus/sonnet/haiku). Omit for the CLI default. See _model_reference." },
+        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort, passed as `--effort` at launch. claude: low|medium|high|xhigh|max. agy: low|medium|high (xhigh/max clamp to high, with a warning). Effort is the main per-role quality knob — e.g. architect 'xhigh', dev 'high'. Omit to let the model decide; an effort the model doesn't support is ignored, not an error." },
+        "picker_index": { "type": "integer", "minimum": 1, "deprecated": true, "description": "DEPRECATED — agy now has a real `--model` flag, so set 'model' (+ 'effort') instead. Honored only as a legacy fallback when an agy role has picker_index but NO model: 1-based position in agy's `/model` picker (top = 1)." },
+        "launch_flags": { "type": "array", "items": { "type": "string" }, "description": "Extra CLI flags appended after --model/--effort, e.g. [\"--sandbox\", \"--dangerously-skip-permissions\"]. Do NOT put --model/--effort here; use the dedicated fields so validation and warnings work." },
         "yolo": { "type": "boolean", "default": false, "description": "If true, role runs with skip-permissions. Orchestrator warns the human once." },
         "persona_skill": { "type": "string", "description": "BMAD persona to load, e.g. bmad-agent-pm" }
       }
@@ -104,15 +120,15 @@
   },
   "examples": [
     {
-      "orchestrator": { "engine": "claude", "model": "haiku", "switch_model_in_session": true },
+      "orchestrator": { "engine": "claude", "model": "claude-haiku-4-5", "switch_model_in_session": true },
       "roles": {
-        "analyst":   { "engine": "claude", "model": "sonnet", "persona_skill": "bmad-agent-analyst" },
-        "pm":        { "engine": "claude", "model": "sonnet", "persona_skill": "bmad-agent-pm" },
-        "architect": { "engine": "claude", "model": "opus",   "persona_skill": "bmad-agent-architect" },
-        "ux":        { "engine": "claude", "model": "sonnet", "persona_skill": "bmad-agent-ux-designer" },
-        "scrummaster": { "engine": "claude", "model": "haiku", "persona_skill": "bmad-agent-dev" },
-        "dev":       { "engine": "claude", "model": "opus",   "persona_skill": "bmad-agent-dev" },
-        "reviewer":  { "engine": "agy", "model": "Gemini 3.5 Flash (Medium)", "picker_index": 1, "launch_flags": ["--sandbox", "--dangerously-skip-permissions"], "yolo": true }
+        "analyst":   { "engine": "claude", "model": "claude-opus-5", "effort": "high", "persona_skill": "bmad-agent-analyst" },
+        "pm":        { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-pm" },
+        "architect": { "engine": "claude", "model": "claude-opus-5",   "effort": "xhigh",  "persona_skill": "bmad-agent-architect" },
+        "ux":        { "engine": "claude", "model": "claude-opus-5", "effort": "xhigh", "persona_skill": "bmad-agent-ux-designer" },
+        "scrummaster": { "engine": "claude", "model": "claude-sonnet-5", "effort": "high", "persona_skill": "bmad-agent-dev" },
+        "dev":       { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-dev" },
+        "reviewer":  { "engine": "agy", "model": "gemini-3.6-flash-high", "effort": "high", "launch_flags": ["--sandbox", "--dangerously-skip-permissions"], "yolo": true }
       },
       "max_review_cycles": 3,
       "brainstorm_rounds": 3,

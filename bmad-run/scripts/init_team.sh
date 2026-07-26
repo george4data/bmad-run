@@ -1,7 +1,23 @@
 #!/usr/bin/env bash
-# init_team.sh — write a sensible default .bmad/team.json if absent.
+# init_team.sh [--max] — write a sensible default .bmad/team.json if absent.
 # Detects which engines are installed and assigns roles accordingly.
+#
+#   init_team.sh          BALANCED profile (default) — Opus only where it pays.
+#   init_team.sh --max    MAX-CAPABILITY profile — Opus on every authoring role.
+#
+# The two differ ONLY in the model/effort per role; see the profile block below.
 set -euo pipefail
+
+PROFILE="balanced"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --max) PROFILE="max" ;;
+    --balanced) PROFILE="balanced" ;;
+    -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown arg: $1 (expected --max or --balanced)" >&2; exit 1 ;;
+  esac
+  shift
+done
 
 mkdir -p .bmad
 TARGET=".bmad/team.json"
@@ -15,36 +31,64 @@ HAS_CLAUDE=0; command -v claude >/dev/null 2>&1 && HAS_CLAUDE=1
 HAS_AGY=0;    command -v agy    >/dev/null 2>&1 && HAS_AGY=1
 
 # Orchestrator: prefer CLAUDE when available — the auto-approval hook lives in
-# .claude/settings.local.json and only applies to a claude orchestrator. Use the
-# `haiku` ALIAS (cheap, and aliases reliably switch via /model; pinned ids may not).
+# .claude/settings.local.json and only applies to a claude orchestrator. Keep it
+# cheap: it only routes. (No effort — the routing loop shouldn't be reasoning hard.)
 if [ "$HAS_CLAUDE" -eq 1 ]; then
-  ORCH_ENGINE="claude"; ORCH_MODEL="haiku"
+  ORCH_ENGINE="claude"; ORCH_MODEL="claude-haiku-4-5"; ORCH_EFFORT=""
 elif [ "$HAS_AGY" -eq 1 ]; then
-  ORCH_ENGINE="agy"; ORCH_MODEL="gemini-3.5-flash"
+  ORCH_ENGINE="agy"; ORCH_MODEL="gemini-3.6-flash-low"; ORCH_EFFORT="low"
 else
-  ORCH_ENGINE="claude"; ORCH_MODEL="haiku"
+  ORCH_ENGINE="claude"; ORCH_MODEL="claude-haiku-4-5"; ORCH_EFFORT=""
 fi
 
 # Dev prefers claude; reviewer prefers the *other* engine for cross-vendor review.
 DEV_ENGINE="claude"; [ "$HAS_CLAUDE" -eq 0 ] && DEV_ENGINE="agy"
-REVIEW_PICKER=""   # agy has no model flag — selected via /model picker by index
 if [ "$DEV_ENGINE" = "claude" ] && [ "$HAS_AGY" -eq 1 ]; then
-  # agy reviewer: "model" is the picker LABEL (documentation); picker_index
-  # (1-based from the top of agy's /model list) is what actually selects it.
-  REVIEW_ENGINE="agy"; REVIEW_MODEL="Gemini 3.5 Flash (Medium)"; REVIEW_PICKER=1
+  # agy models bake the effort into the slug (see `agy models`), so the -high
+  # suffix IS the effort. Review is adversarial reading — give it real thinking.
+  REVIEW_ENGINE="agy"; REVIEW_MODEL="gemini-3.6-flash-high"; REVIEW_EFFORT="high"
 elif [ "$DEV_ENGINE" = "agy" ] && [ "$HAS_CLAUDE" -eq 1 ]; then
-  REVIEW_ENGINE="claude"; REVIEW_MODEL="opus"
+  REVIEW_ENGINE="claude"; REVIEW_MODEL="claude-opus-5"; REVIEW_EFFORT="high"
 else
-  REVIEW_ENGINE="$DEV_ENGINE"; REVIEW_MODEL=""   # only one engine available
+  REVIEW_ENGINE="$DEV_ENGINE"; REVIEW_MODEL=""; REVIEW_EFFORT=""   # only one engine
 fi
 
-# Per-role models for claude roles (aliases switch reliably via /model). Heavy
-# roles get opus; the rest sonnet/haiku. Empty for agy roles (use agy's default).
-# Bump these to "opus" everywhere if you want max capability over cost.
+# Per-role model + reasoning effort for claude roles. Both are applied as LAUNCH
+# FLAGS (--model/--effort), so PINNED ids are safe here (the /model slash command
+# is alias-only; the flag is not). Effort is what actually buys depth per dollar.
+# Add "[1m]" to a model id (e.g. claude-opus-5[1m]) for the 1M-context variant.
+#
+# Shared by both profiles — these roles are never the place to save money:
+#   architect -> opus/xhigh  one-shot decisions everything downstream inherits
+#   dev       -> opus/high   many turns per story; xhigh is slow+costly there
+#   pm        -> opus/high   PRD quality gates the whole run
+#
+# BALANCED (default) vs MAX differ on the rest:
+#   analyst/ux  balanced sonnet/medium — elicitation is dialogue-bound, so the
+#               model spends most turns asking, not reasoning.
+#               max      analyst opus/high, ux opus/xhigh — worth it when the
+#               domain is unfamiliar or the UX *is* the product (UX gets the
+#               higher effort because its output is a spec others build from,
+#               while the analyst's is a conversation with the human).
+#   scrummaster balanced sonnet/medium, max sonnet/high. NOT a cheap role either
+#               way: it runs bmad-create-story, which assembles the context the
+#               Dev implements from. Only its sprint-status updates are trivial.
+# The orchestrator stays cheap in BOTH — it only routes.
 if [ "$DEV_ENGINE" = "claude" ]; then
-  M_HEAVY='"model": "opus", '; M_MID='"model": "sonnet", '; M_LIGHT='"model": "haiku", '
+  M_ARCH='"model": "claude-opus-5", "effort": "xhigh", '
+  M_DEV='"model": "claude-opus-5", "effort": "high", '
+  M_PM='"model": "claude-opus-5", "effort": "high", '
+  if [ "$PROFILE" = "max" ]; then
+    M_ANALYST='"model": "claude-opus-5", "effort": "high", '
+    M_UX='"model": "claude-opus-5", "effort": "xhigh", '
+    M_SM='"model": "claude-sonnet-5", "effort": "high", '
+  else
+    M_ANALYST='"model": "claude-sonnet-5", "effort": "medium", '
+    M_UX='"model": "claude-sonnet-5", "effort": "medium", '
+    M_SM='"model": "claude-sonnet-5", "effort": "medium", '
+  fi
 else
-  M_HEAVY=''; M_MID=''; M_LIGHT=''
+  M_ARCH=''; M_DEV=''; M_PM=''; M_ANALYST=''; M_UX=''; M_SM=''
 fi
 
 # agy reviewer policy: agy has no cmux hook/Feed integration, so babysitting its
@@ -54,12 +98,12 @@ fi
 # orchestrator warns the human once at startup (SKILL §5 YOLO rule).
 AGY_REVIEW_FLAGS='"launch_flags": ["--sandbox", "--dangerously-skip-permissions"], "yolo": true'
 review_block() {
-  if [ -n "$REVIEW_PICKER" ]; then
-    printf '{ "engine": "%s", "model": "%s", "picker_index": %s, %s }' "$REVIEW_ENGINE" "$REVIEW_MODEL" "$REVIEW_PICKER" "$AGY_REVIEW_FLAGS"
+  if [ "$REVIEW_ENGINE" = "agy" ] && [ -n "$REVIEW_MODEL" ]; then
+    printf '{ "engine": "agy", "model": "%s", "effort": "%s", %s }' "$REVIEW_MODEL" "$REVIEW_EFFORT" "$AGY_REVIEW_FLAGS"
   elif [ "$REVIEW_ENGINE" = "agy" ]; then
     printf '{ "engine": "agy", %s }' "$AGY_REVIEW_FLAGS"
   elif [ -n "$REVIEW_MODEL" ]; then
-    printf '{ "engine": "%s", "model": "%s" }' "$REVIEW_ENGINE" "$REVIEW_MODEL"
+    printf '{ "engine": "%s", "model": "%s", "effort": "%s" }' "$REVIEW_ENGINE" "$REVIEW_MODEL" "$REVIEW_EFFORT"
   else
     printf '{ "engine": "%s" }' "$REVIEW_ENGINE"
   fi
@@ -67,14 +111,14 @@ review_block() {
 
 cat > "$TARGET" <<EOF
 {
-  "orchestrator": { "engine": "$ORCH_ENGINE", "model": "$ORCH_MODEL", "switch_model_in_session": true },
+  "orchestrator": { "engine": "$ORCH_ENGINE", "model": "$ORCH_MODEL",${ORCH_EFFORT:+ \"effort\": \"$ORCH_EFFORT\",} "switch_model_in_session": true },
   "roles": {
-    "analyst":   { "engine": "$DEV_ENGINE", ${M_MID}"persona_skill": "bmad-agent-analyst" },
-    "pm":        { "engine": "$DEV_ENGINE", ${M_MID}"persona_skill": "bmad-agent-pm" },
-    "architect": { "engine": "$DEV_ENGINE", ${M_HEAVY}"persona_skill": "bmad-agent-architect" },
-    "ux":        { "engine": "$DEV_ENGINE", ${M_MID}"persona_skill": "bmad-agent-ux-designer" },
-    "scrummaster": { "engine": "$DEV_ENGINE", ${M_LIGHT}"persona_skill": "bmad-agent-dev" },
-    "dev":       { "engine": "$DEV_ENGINE", ${M_HEAVY}"persona_skill": "bmad-agent-dev" },
+    "analyst":   { "engine": "$DEV_ENGINE", ${M_ANALYST}"persona_skill": "bmad-agent-analyst" },
+    "pm":        { "engine": "$DEV_ENGINE", ${M_PM}"persona_skill": "bmad-agent-pm" },
+    "architect": { "engine": "$DEV_ENGINE", ${M_ARCH}"persona_skill": "bmad-agent-architect" },
+    "ux":        { "engine": "$DEV_ENGINE", ${M_UX}"persona_skill": "bmad-agent-ux-designer" },
+    "scrummaster": { "engine": "$DEV_ENGINE", ${M_SM}"persona_skill": "bmad-agent-dev" },
+    "dev":       { "engine": "$DEV_ENGINE", ${M_DEV}"persona_skill": "bmad-agent-dev" },
     "reviewer":  $(review_block)
   },
   "max_review_cycles": 3,
@@ -93,10 +137,23 @@ cat > "$TARGET" <<EOF
 }
 EOF
 
-echo "Wrote default $TARGET:"
+echo "Wrote $TARGET (profile: $PROFILE):"
 cat "$TARGET"
 echo
 echo "Review/edit it, then continue /bmad-run."
+echo
+if [ "$PROFILE" = "balanced" ]; then
+  echo "Profile 'balanced': Opus on pm/architect/dev, Sonnet on analyst/ux/scrummaster."
+  echo "For Opus on every authoring role: rm $TARGET && init_team.sh --max"
+else
+  echo "Profile 'max': Opus on every authoring role (analyst/ux at xhigh too)."
+  echo "For the cheaper mix: rm $TARGET && init_team.sh --balanced"
+fi
+echo
+echo "Model + effort are applied as LAUNCH FLAGS (--model/--effort), so pinned IDs"
+echo "work. Effort: claude low|medium|high|xhigh|max, agy low|medium|high."
+echo "Raise a role's depth by bumping its 'effort' (e.g. dev -> xhigh); use the"
+echo "'[1m]' suffix (claude-opus-5[1m]) for the 1M-context variant."
 echo "Autonomy defaults to 'supervised'. Run /bmad-run auto for an unattended run"
 echo "(orchestrator self-approves PRD/architecture/UX gates; pauses ONLY for"
 echo "cloud/infra, publish/push, secrets/spend, and destructive-fs ops)."

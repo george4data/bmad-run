@@ -40,7 +40,8 @@ except Exception:
 allow = data.setdefault("permissions", {}).setdefault("allow", [])
 want = ["Bash(cmux:*)"]
 for name in ("await_idle.sh", "read_reply.sh", "send_prompt.sh", "layout.sh",
-             "spawn_role.sh", "resolve_autonomy.sh"):
+             "spawn_role.sh", "resolve_autonomy.sh", "model_flags.sh",
+             "check_models.sh"):
     want.append(f"Bash(bash {os.path.join(scripts_dir, name)}:*)")
     want.append(f"Bash(bash .claude/skills/bmad-run/scripts/{name}:*)")
 

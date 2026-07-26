@@ -21,6 +21,7 @@ set -euo pipefail
 MODE="${1:-grid}"
 CWD="${2:-$PWD}"
 TEAM=".bmad/team.json"
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"   # for model_flags.sh
 [ -f "$TEAM" ] || { echo "ERROR: $TEAM missing. Run init_team.sh first." >&2; exit 1; }
 
 WS="${CMUX_WORKSPACE_ID:-}"
@@ -98,29 +99,38 @@ split_from() {  # split_from <dir> <from-surface-ref> -> echoes new surface ref
 }
 
 launch_in() {  # launch_in <surface-ref> <role>
-  local surf="$1" role="$2" engine model persona flags
+  local surf="$1" role="$2" engine model effort persona flags mflags scr
   engine="$(role_field "$role" engine claude)"
   model="$(role_field "$role" model "")"
+  effort="$(role_field "$role" effort "")"
   persona="$(role_field "$role" persona_skill "")"
   flags="$(role_flags "$role")"   # e.g. agy reviewer: --sandbox --dangerously-skip-permissions
+  # Model AND reasoning effort are applied as LAUNCH FLAGS (--model/--effort),
+  # which both CLIs accept: deterministic (no picker to navigate), pinned IDs
+  # work, and it's the only way to pin effort at spawn. See model_flags.sh.
+  mflags="$(bash "$SELF_DIR/model_flags.sh" "$engine" "$model" "$effort")"
   c_send "$surf" "cd \"$CWD\""; c_key "$surf" Enter; sleep 1
-  c_send "$surf" "$engine${flags:+ $flags}"; c_key "$surf" Enter
+  c_send "$surf" "$engine${mflags:+ $mflags}${flags:+ $flags}"; c_key "$surf" Enter
   settle "$surf" 90 || true     # TUI boot + first-run trust dialog
+  # A bad model ID does NOT fail the launch — the TUI boots and complains on
+  # screen. Surface that instead of silently running the role on the wrong model.
   if [ -n "$model" ]; then
-    if [ "$engine" = "agy" ]; then
-      # agy has NO model flag/slug — selection is only via the /model picker.
-      # Navigate by index from the TOP (Up clamps to top, then Down to target),
-      # so it's deterministic regardless of the current selection.
-      local pidx k; pidx="$(role_field "$role" picker_index 1)"
-      c_send "$surf" "/model"; c_key "$surf" Enter; sleep 1
-      for ((k=0; k<12; k++)); do c_key "$surf" Up; done            # clamp to top item
-      for ((k=1; k<pidx; k++)); do c_key "$surf" Down; done        # step to target
-      c_key "$surf" Enter; sleep 1
-    else
-      # claude: /model accepts an alias arg directly (opus|sonnet|haiku).
-      c_send "$surf" "/model $model"; c_key "$surf" Enter
-      settle "$surf" 30 || true
-    fi
+    scr="$(cmux read-screen --workspace "$WS" --surface "$surf" --lines 30 2>/dev/null || true)"
+    case "$scr" in
+      *"issue with the selected model"*|*"may not exist"*|*"unknown flag"*|*"Unknown model"*|*"invalid model"*)
+        echo "WARN: $engine rejected model '$model' for role '$role' — check .bmad/team.json" >&2 ;;
+    esac
+  fi
+  # LEGACY fallback: an old agy config that carries ONLY picker_index (no model).
+  # agy now has a real --model, so this path exists purely for back-compat.
+  # Navigate by index from the TOP (Up clamps, then Down to target) so it's
+  # deterministic regardless of the current selection.
+  if [ -z "$model" ] && [ "$engine" = "agy" ] && [ -n "$(role_field "$role" picker_index "")" ]; then
+    local pidx k; pidx="$(role_field "$role" picker_index 1)"
+    c_send "$surf" "/model"; c_key "$surf" Enter; sleep 1
+    for ((k=0; k<12; k++)); do c_key "$surf" Up; done            # clamp to top item
+    for ((k=1; k<pidx; k++)); do c_key "$surf" Down; done        # step to target
+    c_key "$surf" Enter; sleep 1
   fi
   if [ -n "$persona" ]; then
     c_send "$surf" "$persona"; c_key "$surf" Enter
@@ -128,7 +138,7 @@ launch_in() {  # launch_in <surface-ref> <role>
   fi
   cmux rename-tab --workspace "$WS" --surface "$surf" "$(disp "$role")" 2>/dev/null || true
   cmux set-status role "$role" --workspace "$WS" --surface "$surf" 2>/dev/null || true
-  echo "ROLE=$role SURFACE=$surf ENGINE=$engine MODEL=${model:-default}"
+  echo "ROLE=$role SURFACE=$surf ENGINE=$engine MODEL=${model:-default} EFFORT=${effort:-default}"
 }
 
 # --- determine the seed surface to anchor the grid ---------------------------

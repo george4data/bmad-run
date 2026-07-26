@@ -1,23 +1,36 @@
 #!/usr/bin/env bash
-# spawn_role.sh <role> <engine> [cwd] [model] [persona_skill] [launch_flags]
+# spawn_role.sh <role> <engine> [cwd] [model] [persona_skill] [launch_flags] [effort]
 # Creates a cmux split in the current/working workspace, launches the engine's
-# interactive CLI in it, switches model if given, loads the BMAD persona if given,
-# and prints the new surface UUID (so the orchestrator can record it in run-state).
+# interactive CLI in it ON THE ROLE'S MODEL + REASONING EFFORT, loads the BMAD
+# persona if given, and prints the new surface UUID (so the orchestrator can
+# record it in run-state).
 #
+# [model]  : engine model ID/alias, e.g. claude-opus-5, 'claude-opus-5[1m]',
+#            gemini-3.6-flash-high. Also via SPAWN_MODEL env.
+# [effort] : reasoning effort — claude low|medium|high|xhigh|max, agy low|medium|high.
+#            Also via SPAWN_EFFORT env. Both are passed as LAUNCH FLAGS
+#            (--model/--effort) by model_flags.sh, NOT via the /model slash
+#            command: that is deterministic and is the only way to pin effort at
+#            spawn time. See model_flags.sh for the rationale.
 # [launch_flags]: extra CLI flags appended to the engine command (also via
-# SPAWN_FLAGS env), e.g. for the agy reviewer:
-#   "--sandbox --dangerously-skip-permissions"
+#            SPAWN_FLAGS env), e.g. for the agy reviewer:
+#            "--sandbox --dangerously-skip-permissions"
 #
 # This launches a LIVE INTERACTIVE session (never -p / headless).
 set -euo pipefail
 
-ROLE="${1:?usage: spawn_role.sh <role> <engine> [cwd] [model] [persona_skill] [launch_flags]}"
+ROLE="${1:?usage: spawn_role.sh <role> <engine> [cwd] [model] [persona_skill] [launch_flags] [effort]}"
 ENGINE="${2:?engine required (claude|agy)}"
 CWD="${3:-$PWD}"
-MODEL="${4:-}"
+MODEL="${4:-${SPAWN_MODEL:-}}"
 PERSONA="${5:-}"
 FLAGS="${6:-${SPAWN_FLAGS:-}}"
+EFFORT="${7:-${SPAWN_EFFORT:-}}"
 DIRECTION="${SPAWN_DIRECTION:-right}"   # left|right|up|down
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+# --model/--effort flags for this engine ("" if neither is configured).
+MFLAGS="$(bash "$SELF_DIR/model_flags.sh" "$ENGINE" "$MODEL" "$EFFORT")"
 
 # ALWAYS pass --workspace (from $CMUX_WORKSPACE_ID) so handles resolve.
 WS="${CMUX_WORKSPACE_ID:-}"
@@ -64,20 +77,24 @@ settle() {
 send "cd \"$CWD\""
 sleep 1
 
-# Launch the interactive CLI (with role launch_flags if any)
+# Launch the interactive CLI on the role's model + effort (plus role launch_flags).
 case "$ENGINE" in
-  claude) send "claude${FLAGS:+ $FLAGS}" ;;
-  agy)    send "agy${FLAGS:+ $FLAGS}" ;;
+  claude) send "claude${MFLAGS:+ $MFLAGS}${FLAGS:+ $FLAGS}" ;;
+  agy)    send "agy${MFLAGS:+ $MFLAGS}${FLAGS:+ $FLAGS}" ;;
   *) echo "ERROR: unknown engine '$ENGINE'" >&2; exit 1 ;;
 esac
 
 # Wait for boot + trust dialog before issuing in-session commands.
 settle 90 || true
 
-# Switch model if requested (claude aliases; agy needs picker_index via layout.sh)
+# A bad model ID doesn't fail the launch — the TUI boots and complains on screen.
+# Surface it rather than letting the role silently run on the wrong model.
 if [ -n "$MODEL" ]; then
-  send "/model $MODEL"
-  settle 30 || true
+  SCR="$(cmux read-screen $WSARG --surface "$TARGET" --lines 30 2>/dev/null || true)"
+  case "$SCR" in
+    *"issue with the selected model"*|*"may not exist"*|*"unknown flag"*|*"Unknown model"*|*"invalid model"*)
+      echo "WARN: '$ENGINE' rejected model '$MODEL' (effort='${EFFORT:-default}') for role '$ROLE'. Check .bmad/team.json." >&2 ;;
+  esac
 fi
 
 # Load BMAD persona/skill if requested (a real turn; may pause on a §5 prompt)
@@ -93,3 +110,5 @@ echo "ROLE=$ROLE"
 echo "SURFACE_REF=${SURFACE_REF:-}"
 echo "SURFACE_UUID=${SURFACE_UUID:-}"
 echo "TARGET=$TARGET"
+echo "MODEL=${MODEL:-default}"
+echo "EFFORT=${EFFORT:-default}"

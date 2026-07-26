@@ -31,14 +31,25 @@ When this skill triggers, do these in order. Do not skip:
          ~/.claude/skills/bmad-run ~/.agy/skills/bmad-run 2>/dev/null | head -1
    ```
 1. **Confirm environment.** Run `bash <BR>/scripts/preflight.sh`. It checks for
-   `cmux`, `claude`, `agy`, a `.bmad/` install, and prints `CMUX_WORKSPACE_ID`.
-   If any required tool is missing, STOP and tell the user exactly what to
-   install (do not try to proceed).
+   `cmux`, `claude`, `agy`, a `.bmad/` install, validates every model/effort in
+   `team.json`, and prints `CMUX_WORKSPACE_ID`. If any required tool is missing,
+   STOP and tell the user exactly what to install (do not try to proceed). If it
+   warns about a model or effort, fix `team.json` BEFORE spawning any role — a
+   bad model ID doesn't fail the launch, it silently runs the role on the wrong
+   model for the entire run. On a `LEGACY CONFIG` warning (a `team.json` predating
+   effort support — no `effort` keys, bare aliases, or `picker_index`), tell the
+   human their roles will all run at default depth and offer to regenerate:
+   `mv .bmad/team.json .bmad/team.json.bak && bash <BR>/scripts/init_team.sh [--max]`,
+   then re-apply their local edits from the `.bak`. Never regenerate without
+   asking — the old file may hold customized autonomy budgets or launch flags.
 2. **Load the team config.** Read `.bmad/team.json` (schema in
    `<BR>/references/team.schema.json`). This maps each BMAD role → which CLI
-   (`claude` or `agy`), which model, and any launch flags. If it is missing, run
-   `bash <BR>/scripts/init_team.sh` to write a sensible default, show it to the
-   user, and ask them to confirm or edit before continuing.
+   (`claude` or `agy`), which model, which reasoning `effort`, and any launch
+   flags. If it is missing, run `bash <BR>/scripts/init_team.sh` (add `--max` for
+   the Opus-everywhere profile — see §1) to write a sensible default, show it to
+   the user, and ask them to confirm or edit before continuing. Show the
+   model+effort per role explicitly when you confirm — that's the run's
+   cost/quality dial (see §1).
 3. **Read the orchestration manual.** Open and follow
    `<BR>/references/orchestration.md` — it contains the exact cmux command recipes
    for spawning sessions, sending prompts, detecting turn-completion (hooks +
@@ -132,10 +143,47 @@ counters in `run-state.json autonomy`.
 
 The orchestrator itself runs as whatever launched this skill (the human typed
 `/bmad-run` inside a `claude` or `agy` session). Keep the orchestrator on a
-**low-cost model** — it only routes, sends prompts, reads screens, and decides
-next steps. It should not do heavy generation itself. The model is whatever
-`team.json.orchestrator` specifies; if you can switch models in-session (Claude
-`/model`, agy `/model`), switch to the cheap model now.
+**low-cost model at low effort** — it only routes, sends prompts, reads screens,
+and decides next steps. It should not do heavy generation itself. Its model/effort
+are whatever `team.json.orchestrator` specifies; because you are ALREADY running,
+you cannot relaunch yourself with flags — switch in-session now with `/model <x>`
+then `/effort <level>` (skip if `switch_model_in_session` is false).
+
+### Model and reasoning effort per role
+
+Every role gets **both** a model and a reasoning `effort` from `team.json`, applied
+as **launch flags** (`--model` / `--effort`) when its CLI is spawned. Effort — not
+just model tier — is the main quality knob:
+
+`init_team.sh` scaffolds two profiles — **balanced** (default) and **max**
+(`init_team.sh --max`). They agree on the roles below except analyst/ux/scrummaster:
+
+| Role | balanced | max | Why |
+|---|---|---|---|
+| architect | `claude-opus-5` + **xhigh** | same | one-shot decisions everything downstream inherits |
+| dev | `claude-opus-5` + **high** | same | many turns per story; xhigh is slow/costly there |
+| pm | `claude-opus-5` + high | same | PRD quality gates the whole run |
+| analyst | `claude-sonnet-5` + medium | `claude-opus-5` + high | elicitation is dialogue-bound, not reasoning-bound |
+| ux | `claude-sonnet-5` + medium | `claude-opus-5` + xhigh | the UX spec gets built from, not just discussed |
+| scrummaster | `claude-sonnet-5` + medium | `claude-sonnet-5` + high | runs `bmad-create-story` — it writes the context Dev implements from, so starving it degrades every story |
+| reviewer | `gemini-3.6-flash-high` (agy) | same | adversarial read at real depth, different vendor |
+| orchestrator | `claude-haiku-4-5`, low | same | routing loop only |
+
+When scaffolding a fresh `team.json`, ask the human which profile they want if the
+project's nature doesn't make it obvious — `--max` suits an unfamiliar domain or a
+UX-led product; balanced suits everything else.
+
+Effort values: claude `low|medium|high|xhigh|max`; agy `low|medium|high` (higher
+clamps to `high`). Pinned IDs work because these are launch flags, not `/model`;
+append `[1m]` for a 1M-context variant (`claude-opus-5[1m]`). **Never hand-edit a
+role's model into `launch_flags`** — use the `model`/`effort` fields so validation
+runs. `scripts/check_models.sh` (run by preflight) flags a bad model or an effort
+the engine doesn't accept; catching it there is what keeps a whole run off the
+wrong model, since a bad ID does NOT fail the launch.
+
+If the human asks to raise or lower a role's depth mid-run ("put the architect on
+max"), send `/model` + `/effort` into that live session and update `team.json` so
+a resume keeps it.
 
 Default role → engine mapping (overridable in `team.json`):
 
@@ -192,9 +240,9 @@ Rules:
   carries `--workspace <ws>` (addressing rule below) and `--focus false`.
 
 Build the grid with `<BR>/scripts/layout.sh grid [cwd]` — it splits panes off the
-orchestrator's pane (only the first split shrinks it), types each engine in,
-switches model, loads persona, renames tabs, sets status, and prints `WORKSPACE=`
-plus a `ROLE=/SURFACE=` line per agent. **Capture those (with the workspace) into
+orchestrator's pane (only the first split shrinks it), types each engine in **with
+its `--model`/`--effort` launch flags**, loads persona, renames tabs, sets status,
+and prints `WORKSPACE=` plus a `ROLE=/SURFACE=/MODEL=/EFFORT=` line per agent. **Capture those (with the workspace) into
 `.bmad/run-state.json`.** Call it ONCE per project. Full recipes: manual R1 / R1c.
 
 ### Core verbs

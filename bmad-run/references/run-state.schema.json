@@ -21,7 +21,8 @@
           "surface_uuid": { "type": "string" },
           "surface_ref": { "type": "string", "description": "convenience ref (surface:N); may go stale, re-resolve from the UUID" },
           "engine": { "enum": ["claude", "agy"] },
-          "model": { "type": "string" },
+          "model": { "type": "string", "description": "the model this surface was actually LAUNCHED on (--model), which may differ from team.json if it was switched mid-run with /model" },
+          "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "reasoning effort this surface was launched with (--effort). Record it so a resume respawns the role at the same depth." },
           "session_id": { "type": "string", "description": "claude session UUID from ~/.cmuxterm/claude-hook-sessions.json — enables `claude --resume <id>` after a crash" },
           "status": { "enum": ["spawning", "idle", "busy", "blocked", "paused", "crashed", "closed"] }
         }
@@ -102,9 +103,9 @@
       "workspace": "891DDDE2-BED7-41B1-A329-286DCDE69B91",
       "orchestrator_surface": "270D9B29-3C7E-4DF1-B41D-33CA52F0CFD1",
       "roles": {
-        "pm":  { "surface_uuid": "A1B2C3D4-0000-0000-0000-000000000001", "surface_ref": "surface:31", "engine": "claude", "model": "sonnet", "status": "idle" },
-        "dev": { "surface_uuid": "A1B2C3D4-0000-0000-0000-000000000005", "surface_ref": "surface:35", "engine": "claude", "model": "opus", "session_id": "2dbd3c99-0fad-49dd-8086-5e8fcd5b8fbc", "status": "busy" },
-        "reviewer": { "surface_uuid": "A1B2C3D4-0000-0000-0000-000000000006", "surface_ref": "surface:36", "engine": "agy", "status": "idle" }
+        "pm":  { "surface_uuid": "A1B2C3D4-0000-0000-0000-000000000001", "surface_ref": "surface:31", "engine": "claude", "model": "claude-opus-5", "effort": "high", "status": "idle" },
+        "dev": { "surface_uuid": "A1B2C3D4-0000-0000-0000-000000000005", "surface_ref": "surface:35", "engine": "claude", "model": "claude-opus-5", "effort": "high", "session_id": "2dbd3c99-0fad-49dd-8086-5e8fcd5b8fbc", "status": "busy" },
+        "reviewer": { "surface_uuid": "A1B2C3D4-0000-0000-0000-000000000006", "surface_ref": "surface:36", "engine": "agy", "model": "gemini-3.6-flash-high", "effort": "high", "status": "idle" }
       },
       "current_phase": "implement.story",
       "phases": {

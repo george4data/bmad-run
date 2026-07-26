@@ -103,37 +103,55 @@ Layout knobs you may use:
 - A secondary view for one agent (e.g. browser next to Reviewer): add a SURFACE in
   that agent's pane, not a new pane: `cmux new-surface --pane <ref> --type browser --focus false`.
 
-## R1b. Launch the role's CLI in its surface
+## R1b. Launch the role's CLI in its surface — model AND effort are LAUNCH FLAGS
+
+**Set the model and the reasoning effort when you launch, not afterwards.** Both
+CLIs take `--model` and `--effort`, so one typed command puts the role on exactly
+the right model at exactly the right depth:
 
 ```bash
-cmux send --surface <surface-ref> 'claude'      # or 'agy'
-cmux send-key --surface <surface-ref> Enter
+cmux send --workspace <ws> --surface <ref> "claude --model 'claude-opus-5' --effort xhigh"
+cmux send-key --workspace <ws> --surface <ref> Enter
 ```
 
-Model/flags come from team.json. After the TUI boots (await_idle, R3), switch
-model and load persona (always with `--workspace`, R1c):
-- **claude:** `/model <alias>` accepts an argument directly —
-  `cmux send --workspace <ws> --surface <ref> '/model opus'` + Enter. Use the
-  ALIASES opus/sonnet/haiku (pinned ids may not work via the slash command).
-- **agy:** there is NO model flag/slug — `/model` only opens a picker. Select by
-  index from the top: open it, press Up enough to clamp to the top, then Down to
-  `picker_index-1`, then Enter:
-  ```bash
-  cmux send     --workspace <ws> --surface <ref> '/model'; cmux send-key --workspace <ws> --surface <ref> Enter
-  for i in $(seq 1 12); do cmux send-key --workspace <ws> --surface <ref> Up; done   # clamp to top
-  # then Down (picker_index-1) times, then:
-  cmux send-key --workspace <ws> --surface <ref> Enter
-  ```
-  (`scripts/layout.sh` does all of this from `team.json`'s `model`/`picker_index`.)
-- Persona: `cmux send --workspace <ws> --surface <ref> '<persona_skill>'` + Enter
+Why launch flags rather than the `/model` slash command:
+
+- It is the **only** way to pin reasoning effort at spawn time.
+- It accepts **pinned model IDs** (`claude-opus-5`, `claude-opus-5[1m]`); claude's
+  `/model` slash command is alias-only.
+- It's one command with no dialog to race — no picker navigation, no settle loop.
+- **agy now has a real `--model`** (`agy models` lists the valid IDs), so its old
+  `/model` picker-index dance is gone. Effort is baked into agy's Gemini slugs
+  (`gemini-3.6-flash-high`); `picker_index` survives only as a legacy fallback for
+  an agy role that has no `model`.
+
+Effort values — **claude:** `low|medium|high|xhigh|max`; **agy:** `low|medium|high`
+(higher values clamp to `high`). An effort a model doesn't support is ignored, not
+an error. Guidance: architect `xhigh`, dev `high`, pm `high`, analyst/ux `medium`,
+scrummaster/orchestrator `low`.
+
+`scripts/model_flags.sh <engine> [model] [effort]` builds the flag string from
+`team.json` (it quotes `[1m]` IDs and resolves agy's effort suffixes);
+`scripts/layout.sh` and `scripts/spawn_role.sh` both call it. Validate the whole
+team up front with `scripts/check_models.sh` (also run by preflight) — a bad model
+ID does NOT fail a launch, the CLI just boots on something else.
+
+**Changing model/effort mid-run** (the session is already live, so flags are out):
+send the slash commands and let it settle —
+`'/model claude-opus-5'` and `'/effort xhigh'`. This is also how the ORCHESTRATOR
+puts itself on its cheap model: it was already running when `/bmad-run` started,
+so it can't be relaunched with flags (`orchestrator.switch_model_in_session`).
+
+Then load the persona:
+`cmux send --workspace <ws> --surface <ref> '<persona_skill>'` + Enter
 
 Name the tab so the sidebar is readable:
 `cmux rename-tab --surface <ref> "PM (John)"`  (or `rename-workspace` for the group).
 Set a per-role status badge: `cmux set-status role "PM" --surface <ref>`.
 
-Use `scripts/spawn_role.sh <role> <engine> <cwd> [model] [persona] [workspace]`
-which wraps spawn+launch+model+persona+rename and writes the surface UUID into
-run-state. Use `scripts/layout.sh <phase>` to build a whole phase workspace at once.
+Use `scripts/spawn_role.sh <role> <engine> <cwd> [model] [persona] [launch_flags] [effort]`
+which wraps spawn+launch(model+effort)+persona+rename and writes the surface UUID
+into run-state. Use `scripts/layout.sh <phase>` to build a whole phase at once.
 
 ---
 
