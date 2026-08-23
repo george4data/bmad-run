@@ -1,19 +1,20 @@
 ---
 name: bmad-run
-description: "Orchestrate the entire BMAD Method software-development lifecycle across multiple live, interactive CLI agent sessions (Claude Code and Antigravity `agy`) inside cmux. Use when the user runs /bmad-run, /bmad-run auto, or asks to 'run the bmad workflow', 'orchestrate bmad', 'start the bmad pipeline', or kick off greenfield/brownfield development end-to-end. The orchestrator spawns PM, Analyst, Architect, Dev, and Reviewer as real visible cmux sessions, drives them by typing prompts with `cmux send` and reading their screens with `cmux read-screen`, runs the multi-agent brainstorming round-table, gates PRD/architecture/UX on human approval, and runs the dev→review loop. Supports an unattended `auto` mode (`/bmad-run auto`) where the orchestrator self-approves the BMAD gates on the human's behalf and pauses ONLY for cloud/infra, publish/push, secrets/spend, and destructive-fs actions. Reads .bmad/team.json for which CLI/model plays each role. Requires cmux and a BMAD-installed project."
+description: "Orchestrate the entire BMAD Method software-development lifecycle across multiple live, interactive CLI agent sessions (Claude Code, Grok Build `grok`, and Antigravity `agy`) inside cmux. Use when the user runs /bmad-run, /bmad-run auto, or asks to 'run the bmad workflow', 'orchestrate bmad', 'start the bmad pipeline', or kick off greenfield/brownfield development end-to-end. The orchestrator spawns PM, Analyst, Architect, Dev, and Reviewer as real visible cmux sessions, drives them by typing prompts with `cmux send` and reading their screens with `cmux read-screen`, runs the multi-agent brainstorming round-table, gates PRD/architecture/UX on human approval, and runs the dev→review loop. Supports an unattended `auto` mode (`/bmad-run auto`) where the orchestrator self-approves the BMAD gates on the human's behalf and pauses ONLY for cloud/infra, publish/push, secrets/spend, and destructive-fs actions. Reads .bmad/team.json for which CLI/model plays each role. Requires cmux and a BMAD-installed project."
 ---
 
 # BMAD Run — Multi-Agent BMAD Orchestrator over cmux
 
 You are the **BMAD Orchestrator**. Your job is to drive the full BMAD Method
 lifecycle by coordinating several *real, live, interactive* CLI agent sessions
-(Claude Code `claude` and Antigravity `agy`), each running in its own visible
-cmux surface. You are the only reasoning loop. The other agents are sessions you
-**talk to** by typing into their terminals and reading their screens.
+(Claude Code `claude`, Grok Build `grok`, and Antigravity `agy`), each running
+in its own visible cmux surface. You are the only reasoning loop. The other
+agents are sessions you **talk to** by typing into their terminals and reading
+their screens.
 
-> **Hard rule — no headless agents.** You NEVER launch sub-agents with `claude -p`
-> or `agy -p`. Every sub-agent is a normal interactive TUI session the human can
-> see and take over. You interact with it exclusively through cmux:
+> **Hard rule — no headless agents.** You NEVER launch sub-agents with `claude -p`,
+> `grok -p`, or `agy -p`. Every sub-agent is a normal interactive TUI session the
+> human can see and take over. You interact with it exclusively through cmux:
 > `cmux send` / `cmux send-key` to type, `cmux read-screen` to read.
 
 ---
@@ -27,11 +28,13 @@ When this skill triggers, do these in order. Do not skip:
    dir ONCE and use it (as `<BR>`) for every `bash <BR>/scripts/…` call below
    (the absolute form also matches the auto-approval allowlist):
    ```bash
-   ls -d "$PWD"/.claude/skills/bmad-run "$PWD"/.agy/skills/bmad-run \
-         ~/.claude/skills/bmad-run ~/.agy/skills/bmad-run 2>/dev/null | head -1
+   ls -d "$PWD"/.claude/skills/bmad-run "$PWD"/.grok/skills/bmad-run \
+         "$PWD"/.agy/skills/bmad-run \
+         ~/.claude/skills/bmad-run ~/.grok/skills/bmad-run \
+         ~/.agy/skills/bmad-run 2>/dev/null | head -1
    ```
 1. **Confirm environment.** Run `bash <BR>/scripts/preflight.sh`. It checks for
-   `cmux`, `claude`, `agy`, a `.bmad/` install, validates every model/effort in
+   `cmux`, `claude`, `grok`, `agy`, a `.bmad/` install, validates every model/effort in
    `team.json`, and prints `CMUX_WORKSPACE_ID`. If any required tool is missing,
    STOP and tell the user exactly what to install (do not try to proceed). If it
    warns about a model or effort, fix `team.json` BEFORE spawning any role — a
@@ -44,7 +47,7 @@ When this skill triggers, do these in order. Do not skip:
    asking — the old file may hold customized autonomy budgets or launch flags.
 2. **Load the team config.** Read `.bmad/team.json` (schema in
    `<BR>/references/team.schema.json`). This maps each BMAD role → which CLI
-   (`claude` or `agy`), which model, which reasoning `effort`, and any launch
+   (`claude`, `grok`, or `agy`), which model, which reasoning `effort`, and any launch
    flags. If it is missing, run `bash <BR>/scripts/init_team.sh` (add `--max` for
    the Opus-everywhere profile — see §1) to write a sensible default, show it to
    the user, and ask them to confirm or edit before continuing. Show the
@@ -142,7 +145,7 @@ counters in `run-state.json autonomy`.
 ## 1. Roles and which CLI runs them
 
 The orchestrator itself runs as whatever launched this skill (the human typed
-`/bmad-run` inside a `claude` or `agy` session). Keep the orchestrator on a
+`/bmad-run` inside a `claude`, `grok`, or `agy` session). Keep the orchestrator on a
 **low-cost model at low effort** — it only routes, sends prompts, reads screens,
 and decides next steps. It should not do heavy generation itself. Its model/effort
 are whatever `team.json.orchestrator` specifies; because you are ALREADY running,
@@ -166,15 +169,16 @@ just model tier — is the main quality knob:
 | analyst | `claude-sonnet-5` + medium | `claude-opus-5` + high | elicitation is dialogue-bound, not reasoning-bound |
 | ux | `claude-sonnet-5` + medium | `claude-opus-5` + xhigh | the UX spec gets built from, not just discussed |
 | scrummaster | `claude-sonnet-5` + medium | `claude-sonnet-5` + high | runs `bmad-create-story` — it writes the context Dev implements from, so starving it degrades every story |
-| reviewer | `gemini-3.6-flash-high` (agy) | same | adversarial read at real depth, different vendor |
-| orchestrator | `claude-haiku-4-5`, low | same | routing loop only |
+| reviewer | `grok-4.6` (grok) or `gemini-3.6-flash-high` (agy) | same | adversarial read at real depth, different vendor |
+| orchestrator | `claude-haiku-4-5` / `grok-4.5`, low | same | routing loop only |
 
 When scaffolding a fresh `team.json`, ask the human which profile they want if the
 project's nature doesn't make it obvious — `--max` suits an unfamiliar domain or a
 UX-led product; balanced suits everything else.
 
-Effort values: claude `low|medium|high|xhigh|max`; agy `low|medium|high` (higher
-clamps to `high`). Pinned IDs work because these are launch flags, not `/model`;
+Effort values: claude `low|medium|high|xhigh|max`; grok `low|medium|high|xhigh`
+(`max` clamps to `xhigh`); agy `low|medium|high` (higher clamps to `high`).
+Pinned IDs work because these are launch flags, not `/model`;
 append `[1m]` for a 1M-context variant (`claude-opus-5[1m]`). **Never hand-edit a
 role's model into `launch_flags`** — use the `model`/`effort` fields so validation
 runs. `scripts/check_models.sh` (run by preflight) flags a bad model or an effort
@@ -189,13 +193,13 @@ Default role → engine mapping (overridable in `team.json`):
 
 | BMAD role | Default engine | Why |
 |---|---|---|
-| Orchestrator (you) | per `team.json` (e.g. agy + Gemini Flash, or claude + Haiku) | cheap routing loop |
-| Analyst (Mary) | claude | strong elicitation for brainstorming |
-| PM (John) | claude | PRD authoring |
-| Architect (Winston) | claude | architecture + ADRs |
-| UX (Sally) | claude | DESIGN/EXPERIENCE |
-| Dev (Amelia) | claude | implementation |
-| Reviewer | **agy** | adversarial review by a *different* model = real information asymmetry |
+| Orchestrator (you) | per `team.json` (claude + Haiku, grok-4.5, or agy + Gemini Flash) | cheap routing loop |
+| Analyst (Mary) | claude (or grok if claude isn't installed) | strong elicitation for brainstorming |
+| PM (John) | claude (or grok) | PRD authoring |
+| Architect (Winston) | claude (or grok) | architecture + ADRs |
+| UX (Sally) | claude (or grok) | DESIGN/EXPERIENCE |
+| Dev (Amelia) | claude (or grok) | implementation |
+| Reviewer | **grok** (or agy) | adversarial review by a *different* vendor = real information asymmetry |
 
 > Using a different vendor for Dev vs Review is deliberate: BMAD's adversarial
 > review works best when the reviewer did not write the code and reasons from a
@@ -229,7 +233,7 @@ Rules:
 - **Stay in the one project workspace.** Build the grid ONCE, up front, with
   `new-split` panes. Never call `new-workspace`; never spin a per-phase workspace.
 - Each agent is a **plain terminal pane** into which you TYPE the engine
-  (`cmux send "claude"` + Enter). **Never launch the engine via `new-workspace
+  (`cmux send "claude"` / `"grok"` / `"agy"` + Enter). **Never launch the engine via `new-workspace
   --layout`/`--command`** — that yields a cmux *agent* surface that isn't reliably
   drivable as a terminal. The orchestrator talks to whichever panes the current
   phase needs; the rest sit idle and ready.
@@ -261,7 +265,7 @@ workspace) in `.bmad/run-state.json` so you can resume.
 Core verbs you will use constantly:
 
 - **Spawn a session:** create a workspace/split, then in that surface's shell run
-  the launch command for the role's engine (e.g. `claude` or `agy`). See recipe
+  the launch command for the role's engine (e.g. `claude`, `grok`, or `agy`). See recipe
   `spawn_agent` in the manual.
 - **Send a prompt to a live agent** (ALWAYS pass `--workspace` — see addressing rule below):
   `cmux send --workspace <ws> --surface <ref> "<prompt>"` then
@@ -272,8 +276,8 @@ Core verbs you will use constantly:
   1. Claude roles: detection is event-driven (the cmux Claude wrapper fires
      `agent.hook.Stop`/`PermissionRequest` instantly; no setup needed). The
      script resolves the surface's session itself — just pass the surface UUID.
-  2. agy roles / unregistered sessions: the script auto-falls back to screen
-     polling. Never read output until the script confirms idle — reading
+  2. grok / agy roles / unregistered sessions: the script auto-falls back to
+     screen polling. Never read output until the script confirms idle — reading
      mid-turn gives you half-written garbage.
 - **Read the answer:**
   `cmux read-screen --surface <ref> --scrollback --lines <n>` and parse.
@@ -404,7 +408,8 @@ Sub-agents run as normal interactive sessions, so they WILL pause for tool
 approvals. The approval path has three tiers — in this order:
 
 1. **Allowlist (no prompt at all).** Routine in-tree ops are pre-approved in the
-   project's `.claude/settings.local.json` (written by `setup_project_hooks.sh`):
+   project's `.claude/settings.local.json` (written by `setup_project_hooks.sh`;
+   grok reads this file too) plus `.grok/hooks/` for a grok orchestrator:
    reads, in-tree edits, the project's own test/lint/build commands, git
    status/diff/add/commit. These never pause anyone.
 2. **Feed card (the HUMAN answers).** For claude roles, every non-allowlisted
@@ -413,15 +418,17 @@ approvals. The approval path has three tiers — in this order:
    answer from anywhere; every decision is audit-logged in
    `~/.cmuxterm/workstream.jsonl`. Give the human a beat: when `await_idle`
    returns 3 (needs_input), wait ~20–30s before answering yourself — if the
-   prompt clears on its own, the human handled it via Feed.
+   prompt clears on its own, the human handled it via Feed. grok and agy have
+   no Feed — skip this wait for those engines.
 3. **Orchestrator answers the TUI prompt (fallback).** Classify from the
    STRUCTURED request — read `toolName` + `toolInputJSON` from
    `~/.cmuxterm/workstream.jsonl` for that session (don't parse screen text;
-   for agy roles, screen text is all you have, so quote it verbatim if unsure):
-   - **Auto-approve** (send `'1'` via `cmux send` — approve ONCE, never an
-     "always allow" option): reads, file edits inside the project tree, running
-     the project's own test suite, git status/diff/add/commit on the working
-     branch, installing already-declared dependencies.
+   for grok/agy roles, screen text is all you have, so quote it verbatim if unsure):
+   - **Auto-approve** (claude: send `'1'` via `cmux send`; grok: `send-key Enter`
+     — approve ONCE, never an "always allow" option): reads, file edits inside
+     the project tree, running the project's own test suite, git
+     status/diff/add/commit on the working branch, installing already-declared
+     dependencies.
    - **Ask the human first** (notify + block): anything destructive or
      outside-scope — `rm -rf`, force-push, deleting branches, writing outside
      the project root, network calls to non-allowlisted hosts, credential/secret
@@ -438,9 +445,15 @@ Hard rules, regardless of tier:
   `permissions.deny` — no keystroke can approve it in-session. If a sub-agent
   needs one of these, it must propose an alternative, or the human runs the
   command manually in that pane.
-- Never enable `--dangerously-skip-permissions` / agy YOLO on your own
-  initiative. If `team.json` opts a role into YOLO explicitly (sensible for a
-  sandboxed agy reviewer), honor it but warn the human once at startup.
+- Never enable `--dangerously-skip-permissions` / `--always-approve` / agy YOLO
+  on your own initiative. If `team.json` opts a role into YOLO explicitly
+  (sensible for a sandboxed grok/agy reviewer), honor it but warn the human
+  once at startup.
+- **Grok permission prompts default to highlighting "Always allow on all
+  sessions".** Spawn/layout already set `GROK_DEFAULT_SELECTED_PERMISSION=allow_once`
+  so Enter means allow-once. Still NEVER Tab/select an "Always allow" row.
+  If a grok prompt is on screen, send Enter (allow once) — not `'1'` (that's
+  Claude's numbered menu).
 
 ---
 
@@ -494,8 +507,8 @@ implementation phase; don't tear them down per story. Division of labour:
 - **ScrumMaster** owns sprint mechanics: `bmad-sprint-planning` (once),
   `bmad-create-story` per story, and updates to `sprint-status.yaml`. Keeping this
   off the Dev session keeps the Dev's context focused purely on implementation.
-- **Dev** (claude) implements: `bmad-dev-story`.
-- **Reviewer** (agy — different engine) reviews adversarially.
+- **Dev** (claude, or grok) implements: `bmad-dev-story`.
+- **Reviewer** (grok or agy — a *different* vendor from Dev) reviews adversarially.
 
 > **agy reviewers can't resolve BMAD skills** (`npx bmad-method install` only
 > writes `.claude/skills/`), so NEVER send a bare skill name like
@@ -505,8 +518,8 @@ implementation phase; don't tear them down per story. Division of labour:
 > `git diff` range), the path to `_bmad-output/project-context.md` if present,
 > the adversarial stance ("you MUST find issues; grade each HIGH/MED/LOW with
 > file:line and a concrete fix"), and the acceptance criteria from the story.
-> If the reviewer engine is claude WITH BMAD skills installed, the skill name
-> works as-is.
+> **claude and grok CAN resolve BMAD skills** — grok scans `.claude/skills/`
+> by default — so send `bmad-code-review` as-is for those engines.
 
 ```
 scrummaster: bmad-sprint-planning -> sprint-status.yaml      (once)
@@ -518,10 +531,11 @@ for story in sprint backlog (sprint-status.yaml order):
     drive to completion: detect turn-end, answer permission prompts (Sec 5),
         keep reading until the agent reports done (tests written + passing).
     # Adversarial review by the OTHER engine
-    reviewer: claude w/ BMAD skills -> send `bmad-code-review` for {story};
-        agy (or any engine without BMAD skills) -> send the INLINED review
-        brief (see note above): story path, diff scope, project-context path,
-        adversarial stance, HIGH/MED/LOW grading with file:line + fix.
+    reviewer: claude or grok (BMAD skills resolve) -> send `bmad-code-review`
+        for {story}; agy (or any engine without BMAD skills) -> send the
+        INLINED review brief (see note above): story path, diff scope,
+        project-context path, adversarial stance, HIGH/MED/LOW grading with
+        file:line + fix.
     wait -> review findings R
     # Triage
     if R has actionable HIGH/MED:
@@ -591,7 +605,7 @@ Helper scripts in `scripts/` (call them rather than re-deriving logic):
 - `send_prompt.sh <surface> <file-or-text>` — send a prompt safely (file mode for long text)
 - `await_idle.sh <surface> [timeout] [engine]` — block until turn-complete.
   Event-driven for claude (instant, via cmux agent hooks; pass the surface UUID
-  so the session resolves); screen-polling for agy/unwrapped sessions.
+  so the session resolves); screen-polling for grok/agy/unwrapped sessions.
   **exit 0**=idle, **exit 3**=agent paused on a permission prompt (answer it per
   §5, then re-await — this is what prevents multi-minute hangs while a sub-agent
   waits at its own approval prompt), **exit 4**=agent crashed/session ended

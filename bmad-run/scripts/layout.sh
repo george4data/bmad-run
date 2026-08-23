@@ -74,12 +74,12 @@ settle() {
   while [ "$(date +%s)" -lt "$end" ]; do
     screen="$(cmux read-screen --workspace "$WS" --surface "$surf" --lines 14 2>/dev/null || true)"
     case "$screen" in
-      # claude: numbered ("1. Yes…"); agy: arrow-select preset on "Yes, I trust"
+      # claude: numbered ("1. Yes…"); agy/grok: arrow-select preset on "Yes, I trust"
       # — send '1' then Enter to cover both (the extra key is a no-op for each).
-      *"Do you trust"*|*"trust the contents"*)
+      *"Do you trust"*|*"trust the contents"*|*"Trust this folder"*|*"Trust this project"*)
         c_send "$surf" "1"; c_key "$surf" Enter; sleep 2; stable=0; continue ;;
       *"esc to interrupt"*|*"Thinking"*|*"Working"*|*"Running"*|*"Generating"*) stable=0 ;;
-      *"? for shortcuts"*|*"waiting for input"*|*"╰"*"╯"*)
+      *"? for shortcuts"*|*"waiting for input"*|*"╰"*"╯"*|*"shift+tab"*|*"shift + tab"*)
         stable=$((stable+1)); [ "$stable" -ge 2 ] && return 0 ;;
       *) stable=0 ;;
     esac
@@ -106,11 +106,18 @@ launch_in() {  # launch_in <surface-ref> <role>
   persona="$(role_field "$role" persona_skill "")"
   flags="$(role_flags "$role")"   # e.g. agy reviewer: --sandbox --dangerously-skip-permissions
   # Model AND reasoning effort are applied as LAUNCH FLAGS (--model/--effort),
-  # which both CLIs accept: deterministic (no picker to navigate), pinned IDs
-  # work, and it's the only way to pin effort at spawn. See model_flags.sh.
+  # which claude/agy/grok all accept: deterministic (no picker to navigate),
+  # pinned IDs work, and it's the only way to pin effort at spawn. See model_flags.sh.
   mflags="$(bash "$SELF_DIR/model_flags.sh" "$engine" "$model" "$effort")"
   c_send "$surf" "cd \"$CWD\""; c_key "$surf" Enter; sleep 1
-  c_send "$surf" "$engine${mflags:+ $mflags}${flags:+ $flags}"; c_key "$surf" Enter
+  # grok's default permission highlight is "Always allow on all sessions" —
+  # pin allow-once so an orchestrator Enter never grants persist (SKILL §5).
+  if [ "$engine" = "grok" ]; then
+    c_send "$surf" "GROK_DEFAULT_SELECTED_PERMISSION=allow_once grok${mflags:+ $mflags}${flags:+ $flags}"
+  else
+    c_send "$surf" "$engine${mflags:+ $mflags}${flags:+ $flags}"
+  fi
+  c_key "$surf" Enter
   settle "$surf" 90 || true     # TUI boot + first-run trust dialog
   # A bad model ID does NOT fail the launch — the TUI boots and complains on
   # screen. Surface that instead of silently running the role on the wrong model.

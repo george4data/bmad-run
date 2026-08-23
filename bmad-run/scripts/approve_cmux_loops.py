@@ -192,20 +192,37 @@ def is_safe(cmd: str, mode: str) -> bool:
     return True
 
 
+def tool_name(data: dict) -> str:
+    """Claude uses tool_name=Bash; grok uses toolName=run_terminal_command."""
+    return data.get("tool_name") or data.get("toolName") or ""
+
+
+def tool_command(data: dict) -> str:
+    inp = data.get("tool_input") or data.get("toolInput") or {}
+    if not isinstance(inp, dict):
+        return ""
+    cmd = inp.get("command", "")
+    return cmd if isinstance(cmd, str) else ""
+
+
 def main() -> int:
     try:
         data = json.load(sys.stdin)
     except Exception:
         return 0
-    if data.get("tool_name") not in (None, "Bash"):
+    name = tool_name(data)
+    if name not in ("", "Bash", "run_terminal_command"):
         return 0
-    cmd = (data.get("tool_input") or {}).get("command", "")
-    if not isinstance(cmd, str) or not cmd.strip():
+    cmd = tool_command(data)
+    if not cmd.strip():
         return 0
     mode = autonomy_mode()
     if not is_safe(cmd, mode):
         return 0  # let the normal permission prompt handle it
+    # Emit BOTH Claude's permissionDecision envelope and grok's {decision:allow}
+    # so the same guard works as a claude PreToolUse hook and a grok hook.
     print(json.dumps({
+        "decision": "allow",
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "allow",

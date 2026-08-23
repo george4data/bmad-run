@@ -3,8 +3,8 @@
   "title": ".bmad/team.json",
   "description": "Maps BMAD roles to a CLI engine + model + reasoning effort. Read by /bmad-run at startup. 'model' and 'effort' are applied as LAUNCH FLAGS (--model/--effort) when the role's CLI is started, so any value that CLI accepts is valid — including pinned IDs, which the /model slash command does not reliably accept.",
   "_model_reference": {
-    "note": "Not validated by the schema — informational. Set whatever the target CLI accepts. Verify a claude model with `claude -p hi --model <id>`; list agy's with `agy models`.",
-    "how_applied": "scripts/model_flags.sh turns (engine, model, effort) into launch flags: `claude --model 'claude-opus-5' --effort xhigh`. Launching (not /model) is what makes pinned IDs and effort work at spawn time. To change either mid-run, send `/model <x>` and `/effort <level>` into the live session.",
+    "note": "Not validated by the schema — informational. Set whatever the target CLI accepts. Verify a claude model with `claude -p hi --model <id>`; list agy's with `agy models`; list grok's with `grok models`.",
+    "how_applied": "scripts/model_flags.sh turns (engine, model, effort) into launch flags: `claude --model 'claude-opus-5' --effort xhigh` or `grok --model 'grok-4.6' --effort xhigh`. Launching (not /model) is what makes pinned IDs and effort work at spawn time. To change either mid-run, send `/model <x>` and `/effort <level>` into the live session.",
     "claude_models": {
       "claude-opus-5": "most capable; 1M context, adaptive thinking — architect/dev",
       "claude-fable-5": "most capable for the hardest, longest-running tasks",
@@ -33,6 +33,14 @@
       "effort_in_slug": "agy bakes effort into the Gemini model ID (…-high/-medium/-low). Set 'model': 'gemini-3.6-flash' plus 'effort': 'high' and model_flags.sh resolves it to gemini-3.6-flash-high, or name the suffixed ID directly.",
       "effort_values": ["low", "medium", "high"]
     },
+    "grok_models": {
+      "list_command": "grok models",
+      "current": ["grok-4.6", "grok-4.5"],
+      "note": "grok-4.6 is the default/smartest (authoring + review); grok-4.5 is cheaper (orchestrator, balanced analyst/ux). Live list is authoritative — IDs come and go.",
+      "effort_values": ["low", "medium", "high", "xhigh"],
+      "effort_note": "max is not a grok effort; model_flags.sh clamps it to xhigh. grok also accepts --reasoning-effort as an alias of --effort.",
+      "yolo": "Native skip-permissions flag is --always-approve (alias --yolo). --dangerously-skip-permissions is accepted as a Claude-compat alias. --sandbox requires a profile (workspace|read-only|strict); do not pass a bare --sandbox."
+    },
     "aliases_vs_pinned": "Aliases (opus/sonnet/haiku) always track the latest but can silently change which version you get. Pinned IDs (claude-opus-5 etc.) are reproducible. Prefer pinned IDs for runs you want to compare.",
     "omit_model": "Omit 'model'/'effort' for a role to use that CLI's defaults (no flag is passed).",
     "profiles": "scripts/init_team.sh scaffolds two: BALANCED (default — Sonnet on analyst/ux/scrummaster, Opus on pm/architect/dev) and MAX (`init_team.sh --max` — Opus on every authoring role). The 'examples' block below is the MAX profile verbatim. Both keep the orchestrator on Haiku and neither makes the scrummaster cheap: it runs bmad-create-story, which writes the context Dev implements from."
@@ -45,8 +53,8 @@
       "description": "The cheap routing loop. Should match whatever launched /bmad-run.",
       "required": ["engine", "model"],
       "properties": {
-        "engine": { "enum": ["claude", "agy"] },
-        "model": { "type": "string", "description": "Cheap is best here — the orchestrator only routes (e.g. claude-haiku-4-5, or gemini-3.6-flash-low for agy). See _model_reference." },
+        "engine": { "enum": ["claude", "agy", "grok"] },
+        "model": { "type": "string", "description": "Cheap is best here — the orchestrator only routes (e.g. claude-haiku-4-5, grok-4.5, or gemini-3.6-flash-low for agy). See _model_reference." },
         "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort for the orchestrator loop. Keep it low — routing is not a reasoning task. agy caps at 'high'." },
         "switch_model_in_session": { "type": "boolean", "default": true, "description": "The orchestrator is ALREADY running when /bmad-run starts, so it can't be relaunched with flags: it switches itself with the in-session `/model <x>` and `/effort <level>` slash commands. Roles, which are spawned fresh, use launch flags instead." }
       }
@@ -108,11 +116,11 @@
       "type": "object",
       "required": ["engine"],
       "properties": {
-        "engine": { "enum": ["claude", "agy"] },
-        "model": { "type": "string", "description": "Model ID or alias, passed as `--model` when the role's CLI is launched. Pinned IDs work here (claude-opus-5, 'claude-opus-5[1m]', gemini-3.6-flash-high) as do claude aliases (opus/sonnet/haiku). Omit for the CLI default. See _model_reference." },
-        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort, passed as `--effort` at launch. claude: low|medium|high|xhigh|max. agy: low|medium|high (xhigh/max clamp to high, with a warning). Effort is the main per-role quality knob — e.g. architect 'xhigh', dev 'high'. Omit to let the model decide; an effort the model doesn't support is ignored, not an error." },
+        "engine": { "enum": ["claude", "agy", "grok"] },
+        "model": { "type": "string", "description": "Model ID or alias, passed as `--model` when the role's CLI is launched. Pinned IDs work here (claude-opus-5, 'claude-opus-5[1m]', gemini-3.6-flash-high, grok-4.6) as do claude aliases (opus/sonnet/haiku). Omit for the CLI default. See _model_reference." },
+        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort, passed as `--effort` at launch. claude: low|medium|high|xhigh|max. grok: low|medium|high|xhigh (max clamps to xhigh). agy: low|medium|high (xhigh/max clamp to high, with a warning). Effort is the main per-role quality knob — e.g. architect 'xhigh', dev 'high'. Omit to let the model decide; an effort the model doesn't support is ignored, not an error." },
         "picker_index": { "type": "integer", "minimum": 1, "deprecated": true, "description": "DEPRECATED — agy now has a real `--model` flag, so set 'model' (+ 'effort') instead. Honored only as a legacy fallback when an agy role has picker_index but NO model: 1-based position in agy's `/model` picker (top = 1)." },
-        "launch_flags": { "type": "array", "items": { "type": "string" }, "description": "Extra CLI flags appended after --model/--effort, e.g. [\"--sandbox\", \"--dangerously-skip-permissions\"]. Do NOT put --model/--effort here; use the dedicated fields so validation and warnings work." },
+        "launch_flags": { "type": "array", "items": { "type": "string" }, "description": "Extra CLI flags appended after --model/--effort, e.g. agy [\"--sandbox\", \"--dangerously-skip-permissions\"] or grok [\"--sandbox\", \"read-only\", \"--always-approve\"]. Do NOT put --model/--effort here; use the dedicated fields so validation and warnings work." },
         "yolo": { "type": "boolean", "default": false, "description": "If true, role runs with skip-permissions. Orchestrator warns the human once." },
         "persona_skill": { "type": "string", "description": "BMAD persona to load, e.g. bmad-agent-pm" }
       }
@@ -128,7 +136,7 @@
         "ux":        { "engine": "claude", "model": "claude-opus-5", "effort": "xhigh", "persona_skill": "bmad-agent-ux-designer" },
         "scrummaster": { "engine": "claude", "model": "claude-sonnet-5", "effort": "high", "persona_skill": "bmad-agent-dev" },
         "dev":       { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-dev" },
-        "reviewer":  { "engine": "agy", "model": "gemini-3.6-flash-high", "effort": "high", "launch_flags": ["--sandbox", "--dangerously-skip-permissions"], "yolo": true }
+        "reviewer":  { "engine": "grok", "model": "grok-4.6", "effort": "high", "launch_flags": ["--sandbox", "read-only", "--always-approve"], "yolo": true }
       },
       "max_review_cycles": 3,
       "brainstorm_rounds": 3,

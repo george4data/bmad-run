@@ -44,6 +44,19 @@ else
   warn "agy not found. Needed for roles whose engine is 'agy' (e.g. reviewer). Install the Antigravity CLI."
 fi
 
+# grok (required if any role uses it)
+if command -v grok >/dev/null 2>&1; then
+  ok "grok (Grok Build TUI) found: $(grok version 2>/dev/null | head -n1)"
+  warn "grok has NO cmux hook/Feed integration: grok roles run on screen-polling. Grok reads .claude/settings.local.json (permissions + PreToolUse), so Layer A/B still apply."
+  if grok models 2>/dev/null | grep -qi 'logged in'; then
+    ok "grok is authenticated"
+  else
+    warn "grok may not be logged in. Run: grok login   (or set XAI_API_KEY)"
+  fi
+else
+  warn "grok not found. Needed for roles whose engine is 'grok'. Install the Grok CLI (https://docs.x.ai/build/cli/reference)."
+fi
+
 # cmux Claude-wrapper hook liveness (drives event-based turn detection).
 # A session resumed after a cmux app relaunch can come back WITHOUT hook wiring;
 # await_idle then silently degrades to polling — surface that here.
@@ -59,7 +72,7 @@ elif [ -n "${CMUX_SURFACE_ID:-}" ]; then
 fi
 
 # BMAD install (required) — look for .bmad or installed bmad skills
-if [ -d ".bmad" ] || ls .claude/skills/bmad-* >/dev/null 2>&1 || ls .agy/skills/bmad-* >/dev/null 2>&1; then
+if [ -d ".bmad" ] || ls .claude/skills/bmad-* >/dev/null 2>&1 || ls .agy/skills/bmad-* >/dev/null 2>&1 || ls .grok/skills/bmad-* >/dev/null 2>&1; then
   ok "BMAD method appears installed in this project"
 else
   bad "BMAD not detected. Run:  npx bmad-method install   (in this project) before /bmad-run."
@@ -104,8 +117,8 @@ SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$SELF_DIR/setup_project_hooks.sh" ]; then
   HOOK_OUT="$(bash "$SELF_DIR/setup_project_hooks.sh" "$PWD" 2>/dev/null || true)"
   case "$HOOK_OUT" in
-    *"hook_added=True"*|*"allow+="[1-9]*|*"ask+="[1-9]*|*"deny+="[1-9]*|*"pruned="[1-9]*)
-      warn "Updated .claude/settings.local.json (auto-approval hook / allowlist / gated-ops) — open /hooks once (or restart this CLI) so it loads." ;;
+    *"hook_added=True"*|*"grok_hook_added=True"*|*"allow+="[1-9]*|*"ask+="[1-9]*|*"deny+="[1-9]*|*"pruned="[1-9]*)
+      warn "Updated auto-approval hook / allowlist / gated-ops — open /hooks once (or restart this CLI) so it loads. Grok also needs /hooks-trust the first time in this project." ;;
     *CHANGED*) ok "cmux auto-approval hook + allow/ask lists present" ;;
   esac
 fi

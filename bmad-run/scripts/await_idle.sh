@@ -11,8 +11,9 @@
 #     so the stream is never silent and deadline checks always run.
 #     Routing: events carry session_id (surface_id is null); the session for a
 #     surface comes from ~/.cmuxterm/claude-hook-sessions.json (surfaceId field).
-#   POLLING (agy + any session not registered by the wrapper): screen-marker
-#     heuristics, as before.
+#   POLLING (agy, grok, + any session not registered by the wrapper): screen-marker
+#     heuristics, as before. grok is not in cmux's Claude-wrapper matrix, so it
+#     always falls through to polling unless a future wrapper registers it.
 #
 # Exit codes:
 #   0  idle        — turn complete, safe to read the reply (R4)
@@ -114,7 +115,9 @@ needs_input() {
   case "$1" in
     *"Do you want to proceed"*|*"and don't ask again"*|*"No, and tell"* \
     |*"Allow access"*|*"Allow this"*|*"allow this tool"*|*"Tab to amend"* \
-    |*"Would you like"*|*"Do you trust"*|*"❯ 1. Yes"*|*"❯ 1."*) return 0 ;;
+    |*"Would you like"*|*"Do you trust"*|*"❯ 1. Yes"*|*"❯ 1."* \
+    |*"Allow once"*|*"Always allow"*|*"always-approve"*|*"Reject once"* \
+    |*"Trust this folder"*|*"Trust this project"*) return 0 ;;
   esac
   return 1
 }
@@ -122,13 +125,15 @@ is_idle() {
   local screen="$1"
   case "$ENGINE" in
     claude) case "$screen" in *"esc to interrupt"*) return 1 ;; esac ;;
+    grok)   case "$screen" in *"esc to interrupt"*|*"esc to stop"*) return 1 ;; esac ;;
     agy)    case "$screen" in *"esc to cancel"*|*"Cancel"*) return 1 ;; esac ;;
   esac
   case "$screen" in
     *"esc to interrupt"*|*"Thinking"*|*"Working"*|*"Running"*|*"Generating"*|*"Compacting"*) return 1 ;;
   esac
   case "$screen" in
-    *"? for shortcuts"*|*"waiting for input"*|*"Press up"*|*"╰"*"╯"*) return 0 ;;
+    *"? for shortcuts"*|*"waiting for input"*|*"Press up"*|*"╰"*"╯"* \
+    |*"shift+tab"*|*"shift + tab"*) return 0 ;;
   esac
   return 1
 }

@@ -4,18 +4,19 @@
 
 A single installable skill that drives the **entire [BMAD Method](https://bmad-method.org)**
 software-development lifecycle by coordinating several **live, interactive** CLI
-agent sessions (Claude Code `claude` and Antigravity `agy`) inside
-**[cmux](https://cmux.com)**.
+agent sessions (Claude Code `claude`, Grok Build `grok`, and Antigravity `agy`)
+inside **[cmux](https://cmux.com)**.
 
-You `cd` into a project, launch `claude` or `agy`, type `/bmad-run`, and a cheap
+You `cd` into a project, launch `claude`, `grok`, or `agy`, type `/bmad-run`, and a cheap
 orchestrator model takes over: it spawns each BMAD role (Analyst, PM, Architect,
 UX, ScrumMaster, Dev, Reviewer) as its own visible cmux pane, runs a multi-agent
 brainstorming round-table, gates PRD/architecture/UX on your approval, and runs
 the dev→review loop — all while you can watch and take over any pane.
 
-> **Status:** works end-to-end against cmux 0.64.x with `claude` (Claude Code) and
-> `agy` (Antigravity). Idle-detection markers are TUI-version-sensitive (see
-> [Caveats](#caveats)). Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+> **Status:** works end-to-end against cmux 0.64.x with `claude` (Claude Code),
+> `grok` (Grok Build TUI), and `agy` (Antigravity). Idle-detection markers are
+> TUI-version-sensitive (see [Caveats](#caveats)). Contributions welcome — see
+> [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
@@ -41,7 +42,7 @@ the dev→review loop — all while you can watch and take over any pane.
 
 ## The key design choice: no headless agents
 
-The orchestrator never runs `claude -p` / `agy -p`. Every sub-agent is a normal
+The orchestrator never runs `claude -p` / `grok -p` / `agy -p`. Every sub-agent is a normal
 interactive TUI session. The orchestrator drives them purely through cmux:
 
 - types prompts with `cmux send` + `cmux send-key`
@@ -108,25 +109,27 @@ Solution   bmad-create-architecture       -> architecture.md         [approval g
            bmad-create-epics-and-stories  -> epics/stories
            bmad-check-implementation-readiness                       [gate if not PASS]
 Implement  bmad-sprint-planning           -> sprint-status.yaml
-           per story: create-story -> dev-story (claude) -> code-review (agy)  [looped, capped]
+           per story: create-story -> dev-story (claude) -> code-review (grok/agy)  [looped, capped]
            bmad-retrospective per epic
 ```
 
-Cross-vendor dev/review (claude writes, agy reviews) gives the adversarial review
-real information asymmetry: the reviewer reasons from a different model family and
-never saw the dev's chain of thought.
+Cross-vendor dev/review (claude writes, grok or agy reviews) gives the adversarial
+review real information asymmetry: the reviewer reasons from a different model
+family and never saw the dev's chain of thought. grok is preferred over agy for
+review when both are installed — it still loads BMAD skills from `.claude/skills/`.
 
 ## Requirements
 
 | Tool | Required | Notes |
 |---|---|---|
 | **[cmux](https://cmux.com)** | yes | The desktop app must be running; you work inside its terminals. Keep *Claude Code integration* enabled in cmux Settings (default on) — it powers instant turn detection and Feed approval cards. |
-| **claude** (Claude Code) | yes | `npm i -g @anthropic-ai/claude-code`, then `claude --version`. |
-| **agy** (Antigravity) | optional | Only if a role uses `engine: "agy"` (default: the code reviewer). |
+| **claude** (Claude Code) | recommended | `npm i -g @anthropic-ai/claude-code`, then `claude --version`. Needed if any role uses `engine: "claude"` (the default authoring engine). |
+| **grok** (Grok Build TUI) | optional | Only if a role uses `engine: "grok"` (default reviewer when installed). Install from [Grok CLI](https://docs.x.ai/build/cli/reference), then `grok login`. |
+| **agy** (Antigravity) | optional | Only if a role uses `engine: "agy"` (reviewer fallback when grok isn't installed). |
 | **node / npx** | yes | For `npx bmad-method install`. |
 | **python3** | yes | Used by the helper scripts (preinstalled on macOS). |
 
-Cross-vendor dev/review needs both `claude` and `agy`.
+Cross-vendor dev/review needs two different engines (typically `claude` + `grok`).
 
 ## Install
 
@@ -143,16 +146,17 @@ git clone https://github.com/george4data/bmad-run.git ~/tools/bmad-run
 cd /path/to/your-project
 
 # 3. Install FROM there, calling the script by path
-bash ~/tools/bmad-run/bmad-run/install.sh                # auto-detect claude/agy
+bash ~/tools/bmad-run/bmad-run/install.sh                # auto-detect claude/grok/agy
 bash ~/tools/bmad-run/bmad-run/install.sh --global       # user scope, all projects
-bash ~/tools/bmad-run/bmad-run/install.sh --target both  # force both CLIs
+bash ~/tools/bmad-run/bmad-run/install.sh --target grok  # force Grok only
+bash ~/tools/bmad-run/bmad-run/install.sh --target all   # force claude+grok+agy
 ```
 
 Note the doubled path segment — `~/tools/bmad-run/` is the repo, and the skill
 itself lives in `bmad-run/` inside it, so `install.sh` sits two levels down.
 
 > ⚠️ **Don't clone into your project.** The installer copies the skill into
-> `./.claude/skills/` (and/or `./.agy/skills/`) relative to your cwd; a clone
+> `./.claude/skills/` (and/or `./.grok/skills/`, `./.agy/skills/`) relative to your cwd; a clone
 > sitting inside the project adds a nested git repo and a duplicate copy of the
 > whole source tree to it. Keep the clone in `~/tools`, `~/src`, or anywhere else
 > outside — one clone serves every project you install into.
@@ -162,7 +166,8 @@ itself lives in `bmad-run/` inside it, so `install.sh` sits two levels down.
 > your project. A project-scope install also writes the cmux auto-approval hook +
 > allow/ask/deny lists into that project's `.claude/settings.local.json`. After
 > install (or whenever preflight says settings changed), open `/hooks` once inside
-> the claude session — or restart the CLI — so the hook loads.
+> the claude or grok session — or restart the CLI — so the hook loads. A grok
+> orchestrator also needs `/hooks-trust` the first time in that project.
 
 **Updating later:** `git pull` in the clone, then re-run step 3 in each project
 (the installer replaces the installed skill in place). Note that this refreshes the
@@ -172,11 +177,11 @@ itself lives in `bmad-run/` inside it, so `install.sh` sits two levels down.
 ## Setup & first run
 
 ```
-ONE TIME      install cmux, claude, (agy), node
+ONE TIME      install cmux, claude, (grok), (agy), node
               git clone bmad-run  →  ~/tools/bmad-run   (outside any project)
 PER PROJECT   cd <project>  →  bash ~/tools/bmad-run/bmad-run/install.sh
                             →  npx bmad-method install  →  (edit .bmad/team.json)
-PER RUN       cmux <project>  →  claude  →  /bmad-run    (or /bmad-run auto)
+PER RUN       cmux <project>  →  claude (or grok)  →  /bmad-run    (or /bmad-run auto)
 ```
 
 Every per-project step runs with **your project as cwd** — the clone is only ever
@@ -230,6 +235,11 @@ slash command is alias-only) and it's the only way to pin effort at spawn:
   `claude-haiku-4-5`, `claude-fable-5`, …) or alias (`opus`/`sonnet`/`haiku`/
   `fable`/`opusplan`/`default`). Append `[1m]` for the 1M-context variant:
   `"claude-opus-5[1m]"`. Effort: `low|medium|high|xhigh|max`.
+- **grok roles** — any ID from `grok models` (currently `grok-4.6`, `grok-4.5`).
+  Effort: `low|medium|high|xhigh` (`max` clamps to `xhigh`). Native YOLO flag is
+  `--always-approve`; `--sandbox` needs a profile (`read-only` for a reviewer).
+  Spawn prefixes `GROK_DEFAULT_SELECTED_PERMISSION=allow_once` so permission
+  cards default to allow-once, not "Always allow on all sessions".
 - **agy roles** — any ID from `agy models` (e.g. `gemini-3.6-flash-high`,
   `gemini-3.1-pro-high`, `claude-opus-4-6-thinking`). agy bakes effort into the
   Gemini slug, so `"model": "gemini-3.6-flash"` + `"effort": "high"` resolves to
@@ -248,8 +258,8 @@ slash command is alias-only) and it's the only way to pin effort at spawn:
 | analyst | `claude-sonnet-5` + medium | `claude-opus-5` + high | elicitation is dialogue-bound — most turns ask, not reason |
 | ux | `claude-sonnet-5` + medium | `claude-opus-5` + **xhigh** | max spends here because the UX spec is built from, not just discussed |
 | scrummaster | `claude-sonnet-5` + medium | `claude-sonnet-5` + high | runs `bmad-create-story`, which writes the context Dev implements from — never the place to save money |
-| reviewer | `gemini-3.6-flash-high` (agy) | same | adversarial read, different vendor |
-| orchestrator | `claude-haiku-4-5` | same | routing only, in both profiles |
+| reviewer | `grok-4.6` (grok) if installed, else `gemini-3.6-flash-high` (agy) | same | adversarial read, different vendor |
+| orchestrator | `claude-haiku-4-5` (or `grok-4.5` if no claude) | same | routing only, in both profiles |
 
 Pick `--max` when the domain is unfamiliar or the UX *is* the product; balanced
 otherwise. Neither profile makes the scrummaster cheap: despite the name, it
@@ -268,8 +278,8 @@ differs only in the analyst/ux/scrummaster rows above):
     "ux":          { "engine": "claude", "model": "claude-opus-5",   "effort": "xhigh",  "persona_skill": "bmad-agent-ux-designer" },
     "scrummaster": { "engine": "claude", "model": "claude-sonnet-5", "effort": "high",   "persona_skill": "bmad-agent-dev" },
     "dev":         { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-dev" },
-    "reviewer":    { "engine": "agy",    "model": "gemini-3.6-flash-high", "effort": "high",
-                     "launch_flags": ["--sandbox", "--dangerously-skip-permissions"], "yolo": true }
+    "reviewer":    { "engine": "grok",   "model": "grok-4.6", "effort": "high",
+                     "launch_flags": ["--sandbox", "read-only", "--always-approve"], "yolo": true }
   },
   "max_review_cycles": 3,
   "autonomy": { "mode": "supervised", "gate_policy": "orchestrator_approves",
@@ -302,9 +312,12 @@ Then re-apply any local edits from the `.bak` (autonomy budgets, `max_review_cyc
 custom `launch_flags`). Signs you're on a legacy config: no `effort` key on any
 role, bare aliases like `"model": "opus"`, or a reviewer with `picker_index`.
 
-The agy reviewer defaults to sandboxed + skip-permissions: it only reads code and
-writes findings, and agy has no cmux hook/Feed integration, so this avoids
-babysitting its prompts. Remove `launch_flags`/`yolo` to make it prompt instead.
+The grok (and agy) reviewer defaults to sandboxed + skip-permissions: it only
+reads code and writes findings, and neither has cmux hook/Feed integration, so
+this avoids babysitting its prompts. Remove `launch_flags`/`yolo` to make it
+prompt instead. grok still loads BMAD skills from `.claude/skills/`, so send
+`bmad-code-review` as a skill name; agy cannot resolve those skills — inline
+the review brief instead.
 
 ## Safety model
 
@@ -336,8 +349,9 @@ the auto-mode wall-clock budget).
   launch `claude`, and run `/bmad-run` again — it reconnects to surviving panes and
   picks up at the recorded phase. The autonomy mode is persisted too, so a resumed
   `auto` run stays `auto`.
-- After a cmux **app** restart, relaunch agent panes fresh (type `claude` / `agy`
-  in them) so hook wiring is restored; preflight warns about unhooked sessions.
+- After a cmux **app** restart, relaunch agent panes fresh (type `claude` / `grok`
+  / `agy` in them) so hook wiring is restored; preflight warns about unhooked
+  sessions.
 - **Take over any pane at any time** — they're real terminals. If you start typing
   in a pane, the orchestrator detects it and stays out of your way.
 
@@ -351,7 +365,7 @@ the auto-mode wall-clock budget).
 | Orchestrator stalls on its own permission prompts | Open `/hooks` once (or restart the CLI) so the auto-approval hook loads; rerun preflight. |
 | A pane sits at a permission prompt forever | Answer it in the pane or via the Feed card — or let the orchestrator's await→answer loop reach it. |
 | Agent pane shows a bare shell prompt | The agent crashed/exited — the orchestrator respawns it; manually, retype the engine command in that pane. |
-| Reviewer (agy) ignores BMAD skills | agy may not resolve `bmad-*` skills — the orchestrator inlines review instructions in the relay prompt; nothing to fix manually. |
+| Reviewer (agy) ignores BMAD skills | agy may not resolve `bmad-*` skills — the orchestrator inlines review instructions in the relay prompt; nothing to fix manually. grok reviewers do resolve BMAD skills (they scan `.claude/skills/`). |
 
 ## Repository layout
 
@@ -362,7 +376,7 @@ the auto-mode wall-clock budget).
 ├── CONTRIBUTING.md              # dev setup, how to test the scripts
 └── bmad-run/                    # the installable skill (install.sh copies this)
     ├── SKILL.md                 # orchestrator brain (the prompt the CLI loads)
-    ├── install.sh               # copies this dir into the CWD's .claude/.agy skills
+    ├── install.sh               # copies this dir into the CWD's .claude/.grok/.agy skills
     ├── references/
     │   ├── orchestration.md     # exact cmux command recipes (authoritative)
     │   ├── bmad-phases.md       # phase -> trigger -> artifact -> gate map
@@ -380,7 +394,7 @@ the auto-mode wall-clock budget).
         ├── layout.sh            # build the agent pane grid (panes + agents + tab names)
         ├── spawn_role.sh        # create a surface + launch one interactive CLI
         ├── send_prompt.sh       # send a prompt (auto short/inline vs file + sentinel)
-        ├── await_idle.sh        # turn-end detect: events (claude) + polling (agy)
+        ├── await_idle.sh        # turn-end detect: events (claude) + polling (grok/agy)
         ├── read_reply.sh        # read the latest agent reply (sentinel-aware)
         └── events_probe.sh      # DEV-ONLY diagnostic; not shipped by install.sh
 ```
@@ -392,8 +406,10 @@ the auto-mode wall-clock budget).
   insulate you from most of this.
 - BMAD skill/trigger names follow the v6 workflow map; if your install differs,
   ask any agent session to run `bmad-help`.
-- Verified against cmux 0.64.x. agy/Antigravity is not in cmux's hook matrix, so
-  agy roles run on screen-polling and answer their own prompts in the TUI.
+- Verified against cmux 0.64.x. agy and grok are not in cmux's Claude-wrapper
+  hook matrix, so those roles run on screen-polling and answer their own prompts
+  in the TUI. grok still reads `.claude/settings.local.json` (permissions +
+  PreToolUse) and scans `.claude/skills/` for BMAD personas.
 
 ## Contributing
 

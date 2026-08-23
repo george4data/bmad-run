@@ -29,29 +29,56 @@ fi
 
 HAS_CLAUDE=0; command -v claude >/dev/null 2>&1 && HAS_CLAUDE=1
 HAS_AGY=0;    command -v agy    >/dev/null 2>&1 && HAS_AGY=1
+HAS_GROK=0;   command -v grok   >/dev/null 2>&1 && HAS_GROK=1
 
-# Orchestrator: prefer CLAUDE when available — the auto-approval hook lives in
-# .claude/settings.local.json and only applies to a claude orchestrator. Keep it
-# cheap: it only routes. (No effort — the routing loop shouldn't be reasoning hard.)
+# Orchestrator: prefer CLAUDE when available — cmux Feed + event-driven idle.
+# grok is next: it reads .claude/settings.local.json (permissions + PreToolUse)
+# so Layer B auto-approval still works, but idle is screen-polling. agy last.
+# Keep it cheap: it only routes. (No/low effort — routing shouldn't reason hard.)
 if [ "$HAS_CLAUDE" -eq 1 ]; then
   ORCH_ENGINE="claude"; ORCH_MODEL="claude-haiku-4-5"; ORCH_EFFORT=""
+elif [ "$HAS_GROK" -eq 1 ]; then
+  ORCH_ENGINE="grok"; ORCH_MODEL="grok-4.5"; ORCH_EFFORT="low"
 elif [ "$HAS_AGY" -eq 1 ]; then
   ORCH_ENGINE="agy"; ORCH_MODEL="gemini-3.6-flash-low"; ORCH_EFFORT="low"
 else
   ORCH_ENGINE="claude"; ORCH_MODEL="claude-haiku-4-5"; ORCH_EFFORT=""
 fi
 
-# Dev prefers claude; reviewer prefers the *other* engine for cross-vendor review.
-DEV_ENGINE="claude"; [ "$HAS_CLAUDE" -eq 0 ] && DEV_ENGINE="agy"
-if [ "$DEV_ENGINE" = "claude" ] && [ "$HAS_AGY" -eq 1 ]; then
-  # agy models bake the effort into the slug (see `agy models`), so the -high
-  # suffix IS the effort. Review is adversarial reading — give it real thinking.
-  REVIEW_ENGINE="agy"; REVIEW_MODEL="gemini-3.6-flash-high"; REVIEW_EFFORT="high"
-elif [ "$DEV_ENGINE" = "agy" ] && [ "$HAS_CLAUDE" -eq 1 ]; then
-  REVIEW_ENGINE="claude"; REVIEW_MODEL="claude-opus-5"; REVIEW_EFFORT="high"
+# Dev prefers claude (event-driven idle + native BMAD skills); grok next
+# (scans .claude/skills/ so BMAD personas work); agy last.
+if [ "$HAS_CLAUDE" -eq 1 ]; then
+  DEV_ENGINE="claude"
+elif [ "$HAS_GROK" -eq 1 ]; then
+  DEV_ENGINE="grok"
+elif [ "$HAS_AGY" -eq 1 ]; then
+  DEV_ENGINE="agy"
 else
-  REVIEW_ENGINE="$DEV_ENGINE"; REVIEW_MODEL=""; REVIEW_EFFORT=""   # only one engine
+  DEV_ENGINE="claude"
 fi
+
+# Reviewer prefers a *different* vendor from Dev for adversarial review.
+# When Dev is claude, prefer grok over agy: grok still loads bmad-* skills
+# from .claude/skills/ (compat scan), so `bmad-code-review` works as a skill
+# name; agy cannot resolve them and needs an inlined brief.
+pick_reviewer() {
+  local other="$1"
+  if [ "$other" != "grok" ] && [ "$HAS_GROK" -eq 1 ]; then
+    REVIEW_ENGINE="grok"; REVIEW_MODEL="grok-4.6"; REVIEW_EFFORT="high"
+  elif [ "$other" != "agy" ] && [ "$HAS_AGY" -eq 1 ]; then
+    REVIEW_ENGINE="agy"; REVIEW_MODEL="gemini-3.6-flash-high"; REVIEW_EFFORT="high"
+  elif [ "$other" != "claude" ] && [ "$HAS_CLAUDE" -eq 1 ]; then
+    REVIEW_ENGINE="claude"; REVIEW_MODEL="claude-opus-5"; REVIEW_EFFORT="high"
+  else
+    REVIEW_ENGINE="$DEV_ENGINE"
+    case "$DEV_ENGINE" in
+      grok)   REVIEW_MODEL="grok-4.6"; REVIEW_EFFORT="high" ;;
+      claude) REVIEW_MODEL="claude-opus-5"; REVIEW_EFFORT="high" ;;
+      *)      REVIEW_MODEL=""; REVIEW_EFFORT="" ;;
+    esac
+  fi
+}
+pick_reviewer "$DEV_ENGINE"
 
 # Per-role model + reasoning effort for claude roles. Both are applied as LAUNCH
 # FLAGS (--model/--effort), so PINNED ids are safe here (the /model slash command
@@ -87,6 +114,21 @@ if [ "$DEV_ENGINE" = "claude" ]; then
     M_UX='"model": "claude-sonnet-5", "effort": "medium", '
     M_SM='"model": "claude-sonnet-5", "effort": "medium", '
   fi
+elif [ "$DEV_ENGINE" = "grok" ]; then
+  # grok-4.6 is the capable authoring model; grok-4.5 is the cheaper tier
+  # (analyst/ux in balanced — same split as sonnet vs opus).
+  M_ARCH='"model": "grok-4.6", "effort": "xhigh", '
+  M_DEV='"model": "grok-4.6", "effort": "high", '
+  M_PM='"model": "grok-4.6", "effort": "high", '
+  if [ "$PROFILE" = "max" ]; then
+    M_ANALYST='"model": "grok-4.6", "effort": "high", '
+    M_UX='"model": "grok-4.6", "effort": "xhigh", '
+    M_SM='"model": "grok-4.6", "effort": "high", '
+  else
+    M_ANALYST='"model": "grok-4.5", "effort": "medium", '
+    M_UX='"model": "grok-4.5", "effort": "medium", '
+    M_SM='"model": "grok-4.6", "effort": "medium", '
+  fi
 else
   M_ARCH=''; M_DEV=''; M_PM=''; M_ANALYST=''; M_UX=''; M_SM=''
 fi
@@ -97,11 +139,19 @@ fi
 # --sandbox (terminal restrictions) + skip-permissions (no prompts). The
 # orchestrator warns the human once at startup (SKILL §5 YOLO rule).
 AGY_REVIEW_FLAGS='"launch_flags": ["--sandbox", "--dangerously-skip-permissions"], "yolo": true'
+# grok reviewer: read-only sandbox + always-approve. grok's --sandbox needs a
+# profile (unlike agy's bare --sandbox). --always-approve is the native YOLO
+# flag; --dangerously-skip-permissions is accepted as a Claude-compat alias.
+GROK_REVIEW_FLAGS='"launch_flags": ["--sandbox", "read-only", "--always-approve"], "yolo": true'
 review_block() {
   if [ "$REVIEW_ENGINE" = "agy" ] && [ -n "$REVIEW_MODEL" ]; then
     printf '{ "engine": "agy", "model": "%s", "effort": "%s", %s }' "$REVIEW_MODEL" "$REVIEW_EFFORT" "$AGY_REVIEW_FLAGS"
   elif [ "$REVIEW_ENGINE" = "agy" ]; then
     printf '{ "engine": "agy", %s }' "$AGY_REVIEW_FLAGS"
+  elif [ "$REVIEW_ENGINE" = "grok" ] && [ -n "$REVIEW_MODEL" ]; then
+    printf '{ "engine": "grok", "model": "%s", "effort": "%s", %s }' "$REVIEW_MODEL" "$REVIEW_EFFORT" "$GROK_REVIEW_FLAGS"
+  elif [ "$REVIEW_ENGINE" = "grok" ]; then
+    printf '{ "engine": "grok", %s }' "$GROK_REVIEW_FLAGS"
   elif [ -n "$REVIEW_MODEL" ]; then
     printf '{ "engine": "%s", "model": "%s", "effort": "%s" }' "$REVIEW_ENGINE" "$REVIEW_MODEL" "$REVIEW_EFFORT"
   else
@@ -142,7 +192,15 @@ cat "$TARGET"
 echo
 echo "Review/edit it, then continue /bmad-run."
 echo
-if [ "$PROFILE" = "balanced" ]; then
+if [ "$DEV_ENGINE" = "grok" ]; then
+  if [ "$PROFILE" = "balanced" ]; then
+    echo "Profile 'balanced': grok-4.6 on pm/architect/dev/scrummaster, grok-4.5 on analyst/ux."
+    echo "For grok-4.6 on every authoring role: rm $TARGET && init_team.sh --max"
+  else
+    echo "Profile 'max': grok-4.6 on every authoring role (architect/ux at xhigh too)."
+    echo "For the cheaper mix: rm $TARGET && init_team.sh --balanced"
+  fi
+elif [ "$PROFILE" = "balanced" ]; then
   echo "Profile 'balanced': Opus on pm/architect/dev, Sonnet on analyst/ux/scrummaster."
   echo "For Opus on every authoring role: rm $TARGET && init_team.sh --max"
 else
@@ -151,7 +209,8 @@ else
 fi
 echo
 echo "Model + effort are applied as LAUNCH FLAGS (--model/--effort), so pinned IDs"
-echo "work. Effort: claude low|medium|high|xhigh|max, agy low|medium|high."
+echo "work. Effort: claude low|medium|high|xhigh|max, grok low|medium|high|xhigh,"
+echo "agy low|medium|high."
 echo "Raise a role's depth by bumping its 'effort' (e.g. dev -> xhigh); use the"
 echo "'[1m]' suffix (claude-opus-5[1m]) for the 1M-context variant."
 echo "Autonomy defaults to 'supervised'. Run /bmad-run auto for an unattended run"

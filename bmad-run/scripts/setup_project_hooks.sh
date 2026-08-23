@@ -2,8 +2,9 @@
 # setup_project_hooks.sh [project_dir]
 #
 # Idempotently merge the bmad-run auto-approval config into
-# <project>/.claude/settings.local.json so the Claude-Code orchestrator never
-# stalls on permission prompts for cmux terminal control/query:
+# <project>/.claude/settings.local.json (claude AND grok both read this) and
+# <project>/.grok/hooks/bmad-run-pretooluse.json (grok-native) so the
+# orchestrator never stalls on permission prompts for cmux terminal control/query:
 #   - permissions.allow: "Bash(cmux:*)" + the bmad-run helper scripts
 #   - hooks.PreToolUse(Bash): the approve_cmux_loops.py guard, which auto-approves
 #     compound cmux poll loops (which allow-list patterns can't match) while still
@@ -44,6 +45,8 @@ for name in ("await_idle.sh", "read_reply.sh", "send_prompt.sh", "layout.sh",
              "check_models.sh"):
     want.append(f"Bash(bash {os.path.join(scripts_dir, name)}:*)")
     want.append(f"Bash(bash .claude/skills/bmad-run/scripts/{name}:*)")
+    want.append(f"Bash(bash .grok/skills/bmad-run/scripts/{name}:*)")
+    want.append(f"Bash(bash {os.path.join(project, '.grok', 'skills', 'bmad-run', 'scripts', name)}:*)")
 
 # BMAD's own in-tree scripts: every persona/workflow skill runs
 # `python3 <project>/_bmad/scripts/resolve_customization.py` (and resolve_config.py)
@@ -57,8 +60,9 @@ for pyscript in ("resolve_customization.py", "resolve_config.py"):
     want.append(f"Bash(python3 _bmad/scripts/{pyscript}:*)")
 want.append(f"Bash(python3 {os.path.join(project, '_bmad', 'scripts')}/:*)")  # dir prefix (any _bmad script)
 
-# Conservative "safe dev" ops so SUB-AGENTS (their own claude/agy sessions read
-# this same project settings file) don't prompt the orchestrator for routine
+# Conservative "safe dev" ops so SUB-AGENTS (their own claude/agy/grok sessions
+# read this same project settings file — grok loads .claude/settings.local.json)
+# don't prompt the orchestrator for routine
 # read-only / in-tree work. Per SKILL §5 auto-approve list. Deliberately EXCLUDES
 # git push/reset/checkout/branch/clean/restore/rebase, rm, sudo — those stay gated.
 want += [
@@ -174,5 +178,40 @@ with open(target, "w") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
 
-print(f"CHANGED allow+={added_allow} ask+={added_ask} deny+={added_deny} pruned={pruned} hook_added={added_hook} target={target}")
+# --- grok-native PreToolUse hook -------------------------------------------
+# Grok also reads .claude/settings.local.json, but project hooks there require
+# folder trust. A native .grok/hooks/*.json is the grok-first path and is
+# merged with the Claude-compat hook (identical handlers are deduped).
+grok_hooks_dir = os.path.join(project, ".grok", "hooks")
+os.makedirs(grok_hooks_dir, exist_ok=True)
+grok_hook_path = os.path.join(grok_hooks_dir, "bmad-run-pretooluse.json")
+grok_payload = {
+    "hooks": {
+        "PreToolUse": [
+            {
+                "matcher": "Bash|run_terminal_command",
+                "hooks": [
+                    {"type": "command", "command": f"python3 {guard}", "timeout": 10}
+                ],
+            }
+        ]
+    }
+}
+grok_hook_added = False
+try:
+    with open(grok_hook_path) as f:
+        existing = json.load(f)
+except Exception:
+    existing = None
+if existing != grok_payload:
+    with open(grok_hook_path, "w") as f:
+        json.dump(grok_payload, f, indent=2)
+        f.write("\n")
+    grok_hook_added = True
+
+print(
+    f"CHANGED allow+={added_allow} ask+={added_ask} deny+={added_deny} "
+    f"pruned={pruned} hook_added={added_hook} grok_hook_added={grok_hook_added} "
+    f"target={target}"
+)
 PY

@@ -64,7 +64,7 @@ Workspace: <project>
 ```
 
 > **Do NOT build the grid with `new-workspace --layout` or `--command`.** A pane
-> whose `command` launches `claude`/`agy` becomes a cmux *agent* surface and is not
+> whose `command` launches `claude`/`grok`/`agy` becomes a cmux *agent* surface and is not
 > reliably drivable as a terminal. Instead make plain TERMINAL panes with
 > `new-split`, then TYPE the engine in with `cmux send "claude"` + Enter (the
 > proven-drivable path). And see R1c — every op needs `--workspace`.
@@ -105,12 +105,13 @@ Layout knobs you may use:
 
 ## R1b. Launch the role's CLI in its surface — model AND effort are LAUNCH FLAGS
 
-**Set the model and the reasoning effort when you launch, not afterwards.** Both
-CLIs take `--model` and `--effort`, so one typed command puts the role on exactly
-the right model at exactly the right depth:
+**Set the model and the reasoning effort when you launch, not afterwards.**
+`claude`, `grok`, and `agy` all take `--model` and `--effort`, so one typed
+command puts the role on exactly the right model at exactly the right depth:
 
 ```bash
 cmux send --workspace <ws> --surface <ref> "claude --model 'claude-opus-5' --effort xhigh"
+cmux send --workspace <ws> --surface <ref> "GROK_DEFAULT_SELECTED_PERMISSION=allow_once grok --model 'grok-4.6' --effort xhigh"
 cmux send-key --workspace <ws> --surface <ref> Enter
 ```
 
@@ -125,10 +126,15 @@ Why launch flags rather than the `/model` slash command:
   (`gemini-3.6-flash-high`); `picker_index` survives only as a legacy fallback for
   an agy role that has no `model`.
 
-Effort values — **claude:** `low|medium|high|xhigh|max`; **agy:** `low|medium|high`
+Effort values — **claude:** `low|medium|high|xhigh|max`; **grok:**
+`low|medium|high|xhigh` (`max` clamps to `xhigh`); **agy:** `low|medium|high`
 (higher values clamp to `high`). An effort a model doesn't support is ignored, not
 an error. Guidance: architect `xhigh`, dev `high`, pm `high`, analyst/ux `medium`,
 scrummaster/orchestrator `low`.
+
+Grok launches also prefix `GROK_DEFAULT_SELECTED_PERMISSION=allow_once` so the
+permission card's default row is allow-once, not "Always allow on all sessions"
+(grok's stock default — never confirm that row).
 
 `scripts/model_flags.sh <engine> [model] [effort]` builds the flag string from
 `team.json` (it quotes `[1m]` IDs and resolves agy's effort suffixes);
@@ -192,7 +198,7 @@ fire-and-forget nudges ("continue", "1") where no reply needs parsing.
 
 ---
 
-## R3. Turn-completion detection — agent-hook events (claude) + polling (agy)
+## R3. Turn-completion detection — agent-hook events (claude) + polling (grok/agy)
 
 **Claude roles need NO hook setup** — the cmux Claude wrapper (Claude Code
 integration, on by default) fires `agent.hook.Stop` / `agent.hook.PermissionRequest`
@@ -217,9 +223,11 @@ relies on:
   hook wiring (bare `claude --resume`). `await_idle.sh` auto-falls back to
   polling when no session is registered for the surface; preflight warns.
 
-**agy roles have no hook integration** (not in cmux's support matrix) — they
-always use the polling path: screen-marker heuristics in `await_idle.sh`,
-2s interval, 2 consecutive idle reads.
+**agy and grok roles have no cmux hook/Feed integration** (not in cmux's
+Claude-wrapper matrix) — they always use the polling path: screen-marker
+heuristics in `await_idle.sh`, 2s interval, 2 consecutive idle reads. grok
+still loads `.claude/settings.local.json` permissions + PreToolUse hooks, and
+scans `.claude/skills/` for BMAD personas.
 
 **Never read the substantive reply until idle is confirmed.**
 
@@ -228,7 +236,7 @@ listener in background, poll in foreground, and return with an exit code:
 
 - **0 idle** — turn complete; read the reply (R4).
 - **3 needs_input** — the agent paused on a permission/confirmation prompt. This
-  is the #1 cause of apparent "hangs": a sub-agent is its OWN `claude`/`agy`
+  is the #1 cause of apparent "hangs": a sub-agent is its OWN `claude`/`grok`/`agy`
   session with its OWN prompts, and it sits there until you answer. On exit 3:
   read the screen, classify per SKILL §5, send the keystroke (`answer_prompt`,
   R5), then call `await_idle` again. Loop until you get 0.
@@ -275,8 +283,8 @@ content and findings only.
 ## R5. answer_prompt — respond to a sub-agent's permission/confirmation prompt
 
 When `read-screen` shows the agent is asking permission (Claude tool-use prompt,
-agy confirmation), classify it per SKILL.md Section 5, then send the keystroke
-the TUI expects.
+grok approval card, agy confirmation), classify it per SKILL.md Section 5, then
+send the keystroke the TUI expects.
 
 Claude Code tool-permission prompt (typical): options like
 "1. Yes  2. Yes, and always allow…  3. No".
@@ -302,6 +310,12 @@ cmux send-key --workspace <ws> --surface <ref> Enter
 agy confirmation prompts: similar — read the on-screen options and send the
 matching key. If YOLO/`--dangerously-skip-permissions` was set for that role in
 team.json, there will be no prompt.
+
+Grok approval cards: spawn/layout pin `GROK_DEFAULT_SELECTED_PERMISSION=allow_once`,
+so the highlighted row is Allow once. Confirm with `cmux send-key Enter` — NEVER
+Tab onto "Always allow on all sessions". Grok's native YOLO flag is
+`--always-approve` (Claude-compat alias `--dangerously-skip-permissions`);
+`--sandbox` requires a profile (`read-only` for a reviewer).
 
 If you classify the action as "ask the human" (destructive/out-of-scope):
 

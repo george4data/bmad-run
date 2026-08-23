@@ -10,6 +10,7 @@
 #   - effort is legal for that engine (delegated to model_flags.sh)
 #   - claude model looks like a known alias or a well-formed pinned ID
 #   - agy model is present in `agy models` (authoritative, queried live)
+#   - grok model is present in `grok models` (authoritative, queried live)
 # Warn-only: never blocks the run. Exits 0 unless team.json is unreadable.
 set -uo pipefail
 
@@ -29,6 +30,13 @@ CLAUDE_PINNED="claude-fable-5 claude-mythos-5 claude-opus-5 claude-opus-4-8 clau
 # agy's model list is authoritative and effort is baked into each slug.
 AGY_MODELS=""
 command -v agy >/dev/null 2>&1 && AGY_MODELS="$(agy models 2>/dev/null || true)"
+
+# grok's model list is authoritative (`grok models`). Parse IDs out of the
+# human listing (`* grok-4.6 (default)` / `- grok-4.5`).
+GROK_MODELS=""
+if command -v grok >/dev/null 2>&1; then
+  GROK_MODELS="$(grok models 2>/dev/null | grep -oE 'grok-[A-Za-z0-9._-]+' | sort -u || true)"
+fi
 
 # roles + orchestrator as "name<TAB>engine<TAB>model<TAB>effort" lines
 rows() {
@@ -75,6 +83,14 @@ while IFS=$'\t' read -r ROLE ENGINE MODEL EFFORT; do
         if [ -n "$AGY_MODELS" ] && ! printf '%s\n' "$AGY_MODELS" | grep -qx -- "$RESOLVED"; then
           warn "$ROLE: agy has no model '$RESOLVED'. Available: $(printf '%s' "$AGY_MODELS" | tr '\n' ' ')"
           ISSUES=$((ISSUES+1))
+        fi ;;
+      grok)
+        if [ -n "$GROK_MODELS" ] && ! printf '%s\n' "$GROK_MODELS" | grep -qx -- "$MODEL"; then
+          case "$MODEL" in
+            grok-*) warn "$ROLE: '$MODEL' isn't in grok models right now — fine if it's a newer/dated ID, but verify with: grok models" ;;
+            *) warn "$ROLE: '$MODEL' doesn't look like a grok model ID (expected e.g. grok-4.6, grok-4.5). Available: $(printf '%s' "$GROK_MODELS" | tr '\n' ' ')"
+               ISSUES=$((ISSUES+1)) ;;
+          esac
         fi ;;
     esac
   fi

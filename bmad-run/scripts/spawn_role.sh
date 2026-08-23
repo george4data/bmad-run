@@ -6,8 +6,9 @@
 # record it in run-state).
 #
 # [model]  : engine model ID/alias, e.g. claude-opus-5, 'claude-opus-5[1m]',
-#            gemini-3.6-flash-high. Also via SPAWN_MODEL env.
-# [effort] : reasoning effort — claude low|medium|high|xhigh|max, agy low|medium|high.
+#            gemini-3.6-flash-high, grok-4.6. Also via SPAWN_MODEL env.
+# [effort] : reasoning effort — claude low|medium|high|xhigh|max,
+#            grok low|medium|high|xhigh, agy low|medium|high.
 #            Also via SPAWN_EFFORT env. Both are passed as LAUNCH FLAGS
 #            (--model/--effort) by model_flags.sh, NOT via the /model slash
 #            command: that is deterministic and is the only way to pin effort at
@@ -15,12 +16,13 @@
 # [launch_flags]: extra CLI flags appended to the engine command (also via
 #            SPAWN_FLAGS env), e.g. for the agy reviewer:
 #            "--sandbox --dangerously-skip-permissions"
+#            grok reviewer: "--sandbox read-only --always-approve"
 #
 # This launches a LIVE INTERACTIVE session (never -p / headless).
 set -euo pipefail
 
 ROLE="${1:?usage: spawn_role.sh <role> <engine> [cwd] [model] [persona_skill] [launch_flags] [effort]}"
-ENGINE="${2:?engine required (claude|agy)}"
+ENGINE="${2:?engine required (claude|agy|grok)}"
 CWD="${3:-$PWD}"
 MODEL="${4:-${SPAWN_MODEL:-}}"
 PERSONA="${5:-}"
@@ -58,12 +60,12 @@ settle() {
   while [ "$(date +%s)" -lt "$end" ]; do
     screen="$(cmux read-screen $WSARG --surface "$TARGET" --lines 14 2>/dev/null || true)"
     case "$screen" in
-      # claude: numbered ("1. Yes…"); agy: arrow-select preset on "Yes, I trust"
+      # claude: numbered ("1. Yes…"); agy/grok: arrow-select preset on "Yes, I trust"
       # — send '1' then Enter to cover both (the extra key is a no-op for each).
-      *"Do you trust"*|*"trust the contents"*)
+      *"Do you trust"*|*"trust the contents"*|*"Trust this folder"*|*"Trust this project"*)
         cmux send $WSARG --surface "$TARGET" "1"; cmux send-key $WSARG --surface "$TARGET" Enter; sleep 2; stable=0; continue ;;
       *"esc to interrupt"*|*"Thinking"*|*"Working"*|*"Running"*|*"Generating"*) stable=0 ;;
-      *"? for shortcuts"*|*"waiting for input"*|*"╰"*"╯"*)
+      *"? for shortcuts"*|*"waiting for input"*|*"╰"*"╯"*|*"shift+tab"*|*"shift + tab"*)
         stable=$((stable+1)); [ "$stable" -ge 2 ] && return 0 ;;
       *) stable=0 ;;
     esac
@@ -78,10 +80,13 @@ send "cd \"$CWD\""
 sleep 1
 
 # Launch the interactive CLI on the role's model + effort (plus role launch_flags).
+# grok's default permission-prompt highlight is "Always allow on all sessions"
+# — pin allow-once so an orchestrator Enter never grants persist. See SKILL §5.
 case "$ENGINE" in
   claude) send "claude${MFLAGS:+ $MFLAGS}${FLAGS:+ $FLAGS}" ;;
   agy)    send "agy${MFLAGS:+ $MFLAGS}${FLAGS:+ $FLAGS}" ;;
-  *) echo "ERROR: unknown engine '$ENGINE'" >&2; exit 1 ;;
+  grok)   send "GROK_DEFAULT_SELECTED_PERMISSION=allow_once grok${MFLAGS:+ $MFLAGS}${FLAGS:+ $FLAGS}" ;;
+  *) echo "ERROR: unknown engine '$ENGINE' (claude|agy|grok)" >&2; exit 1 ;;
 esac
 
 # Wait for boot + trust dialog before issuing in-session commands.
