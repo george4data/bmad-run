@@ -449,11 +449,12 @@ Hard rules, regardless of tier:
   on your own initiative. If `team.json` opts a role into YOLO explicitly
   (sensible for a sandboxed grok/agy reviewer), honor it but warn the human
   once at startup.
-- **Grok permission prompts default to highlighting "Always allow on all
-  sessions".** Spawn/layout already set `GROK_DEFAULT_SELECTED_PERMISSION=allow_once`
-  so Enter means allow-once. Still NEVER Tab/select an "Always allow" row.
-  If a grok prompt is on screen, send Enter (allow once) — not `'1'` (that's
-  Claude's numbered menu).
+- **Grok permission cards are numbered the opposite of Claude.** Verified
+  grok 1.0.5: `1` = "Yes, and don't ask again (always-approve mode)",
+  `2` = "Yes, proceed" (allow once, the ● highlight when we pin
+  `GROK_DEFAULT_SELECTED_PERMISSION=allow_once`), `3` = reject. Spawn/layout
+  set that env so Enter confirms option 2. NEVER send `'1'` into a grok
+  pane — that is YOLO, not Claude's "Yes once".
 
 ---
 

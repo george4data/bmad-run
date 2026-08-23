@@ -116,7 +116,7 @@ needs_input() {
     *"Do you want to proceed"*|*"and don't ask again"*|*"No, and tell"* \
     |*"Allow access"*|*"Allow this"*|*"allow this tool"*|*"Tab to amend"* \
     |*"Would you like"*|*"Do you trust"*|*"❯ 1. Yes"*|*"❯ 1."* \
-    |*"Allow once"*|*"Always allow"*|*"always-approve"*|*"Reject once"* \
+    |*"Allow once"*|*"Always allow"*|*"Reject once"* \
     |*"Trust this folder"*|*"Trust this project"*) return 0 ;;
   esac
   return 1
@@ -125,15 +125,22 @@ is_idle() {
   local screen="$1"
   case "$ENGINE" in
     claude) case "$screen" in *"esc to interrupt"*) return 1 ;; esac ;;
-    grok)   case "$screen" in *"esc to interrupt"*|*"esc to stop"*) return 1 ;; esac ;;
+    # grok keeps the composer box (╰╯) on screen WHILE generating. The live
+    # chrome for a turn is "Waiting for response…" + "Esc:cancel" — verified
+    # 2026-08-22 against grok 1.0.5. Do NOT treat the box as idle until those
+    # are gone. (The status-bar word "always-approve" is mode, not a prompt.)
+    grok)   case "$screen" in
+              *"Waiting for response"*|*"Esc:cancel"*|*"esc to interrupt"*|*"esc to stop"*) return 1 ;;
+            esac ;;
     agy)    case "$screen" in *"esc to cancel"*|*"Cancel"*) return 1 ;; esac ;;
   esac
   case "$screen" in
-    *"esc to interrupt"*|*"Thinking"*|*"Working"*|*"Running"*|*"Generating"*|*"Compacting"*) return 1 ;;
+    *"esc to interrupt"*|*"Waiting for response"*|*"Thinking"*|*"Working"* \
+    |*"Running"*|*"Generating"*|*"Compacting"*) return 1 ;;
   esac
   case "$screen" in
-    *"? for shortcuts"*|*"waiting for input"*|*"Press up"*|*"╰"*"╯"* \
-    |*"shift+tab"*|*"shift + tab"*) return 0 ;;
+    *"? for shortcuts"*|*"waiting for input"*|*"Press up"*|*"Type a message"* \
+    |*"╰"*"╯"*) return 0 ;;
   esac
   return 1
 }

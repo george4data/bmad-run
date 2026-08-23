@@ -229,6 +229,13 @@ heuristics in `await_idle.sh`, 2s interval, 2 consecutive idle reads. grok
 still loads `.claude/settings.local.json` permissions + PreToolUse hooks, and
 scans `.claude/skills/` for BMAD personas.
 
+Grok TUI chrome (verified grok 1.0.5 / cmux 0.64.x): a turn shows
+`Waiting for response…` and `Esc:cancel` in the *live* viewport; the composer
+box (`╰╯`) stays on screen the whole time, so it is not an idle signal by
+itself. The reply lives in scrollback — `read_reply.sh` already uses
+`--scrollback`. The footer word `always-approve` is the permission *mode*,
+not a prompt; do not match it as `needs_input`.
+
 **Never read the substantive reply until idle is confirmed.**
 
 `scripts/await_idle.sh <surface> [timeout_seconds]` implements: start event
@@ -311,11 +318,20 @@ agy confirmation prompts: similar — read the on-screen options and send the
 matching key. If YOLO/`--dangerously-skip-permissions` was set for that role in
 team.json, there will be no prompt.
 
-Grok approval cards: spawn/layout pin `GROK_DEFAULT_SELECTED_PERMISSION=allow_once`,
-so the highlighted row is Allow once. Confirm with `cmux send-key Enter` — NEVER
-Tab onto "Always allow on all sessions". Grok's native YOLO flag is
-`--always-approve` (Claude-compat alias `--dangerously-skip-permissions`);
-`--sandbox` requires a profile (`read-only` for a reviewer).
+Grok approval cards (verified 1.0.5): numbered, but **1 is YOLO**:
+
+```
+1 (○) Yes, and don't ask again for anything (always-approve mode)
+2 (●) Yes, proceed
+3 (○) No, reject
+```
+
+Spawn/layout pin `GROK_DEFAULT_SELECTED_PERMISSION=allow_once` so ● is option 2.
+Confirm with `cmux send-key Enter`. NEVER send `'1'` (that's always-approve, the
+inverse of Claude). Grok's native YOLO flag is `--always-approve` (Claude-compat
+alias `--dangerously-skip-permissions`); `--sandbox` requires a profile
+(`read-only` for a reviewer). `--permission-mode default` overrides a user's
+global always-approve so a non-yolo grok role still prompts.
 
 If you classify the action as "ask the human" (destructive/out-of-scope):
 

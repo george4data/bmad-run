@@ -403,7 +403,8 @@ the auto-mode wall-clock budget).
 
 - Idle-marker heuristics in `await_idle.sh` are TUI-version-sensitive; if a CLI's
   status text changes, update the markers there. Hooks (the preferred path)
-  insulate you from most of this.
+  insulate you from most of this. grok's live busy chrome is `Waiting for
+  response…` / `Esc:cancel` (the composer box stays visible during a turn).
 - BMAD skill/trigger names follow the v6 workflow map; if your install differs,
   ask any agent session to run `bmad-help`.
 - Verified against cmux 0.64.x. agy and grok are not in cmux's Claude-wrapper

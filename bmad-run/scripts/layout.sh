@@ -78,8 +78,11 @@ settle() {
       # — send '1' then Enter to cover both (the extra key is a no-op for each).
       *"Do you trust"*|*"trust the contents"*|*"Trust this folder"*|*"Trust this project"*)
         c_send "$surf" "1"; c_key "$surf" Enter; sleep 2; stable=0; continue ;;
-      *"esc to interrupt"*|*"Thinking"*|*"Working"*|*"Running"*|*"Generating"*) stable=0 ;;
-      *"? for shortcuts"*|*"waiting for input"*|*"╰"*"╯"*|*"shift+tab"*|*"shift + tab"*)
+      # grok keeps the composer box visible while generating; "Waiting for
+      # response" / "Esc:cancel" are the live busy chrome (not the ╰╯ box).
+      *"esc to interrupt"*|*"Waiting for response"*|*"Esc:cancel"* \
+      |*"Thinking"*|*"Working"*|*"Running"*|*"Generating"*) stable=0 ;;
+      *"? for shortcuts"*|*"waiting for input"*|*"Type a message"*|*"╰"*"╯"*)
         stable=$((stable+1)); [ "$stable" -ge 2 ] && return 0 ;;
       *) stable=0 ;;
     esac
