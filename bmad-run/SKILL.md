@@ -167,7 +167,7 @@ just model tier — is the main quality knob:
 | dev | `claude-opus-5` + **high** | same | many turns per story; xhigh is slow/costly there |
 | pm | `claude-opus-5` + high | same | PRD quality gates the whole run |
 | analyst | `claude-sonnet-5` + medium | `claude-opus-5` + high | elicitation is dialogue-bound, not reasoning-bound |
-| ux | `claude-sonnet-5` + medium | `claude-opus-5` + xhigh | the UX spec gets built from, not just discussed |
+| ux | `claude-sonnet-5` + medium | `grok-4.6` + xhigh (if grok installed) | the UX spec gets built from, not just discussed |
 | scrummaster | `claude-sonnet-5` + medium | `claude-sonnet-5` + high | runs `bmad-create-story` — it writes the context Dev implements from, so starving it degrades every story |
 | reviewer | `grok-4.6` (grok) or `gemini-3.6-flash-high` (agy) | same | adversarial read at real depth, different vendor |
 | orchestrator | `claude-haiku-4-5` / `grok-4.5`, low | same | routing loop only |
@@ -197,7 +197,7 @@ Default role → engine mapping (overridable in `team.json`):
 | Analyst (Mary) | claude (or grok if claude isn't installed) | strong elicitation for brainstorming |
 | PM (John) | claude (or grok) | PRD authoring |
 | Architect (Winston) | claude (or grok) | architecture + ADRs |
-| UX (Sally) | claude (or grok) | DESIGN/EXPERIENCE |
+| UX (Sally) | grok on `--max` if installed, else claude | DESIGN/EXPERIENCE |
 | Dev (Amelia) | claude (or grok) | implementation |
 | Reviewer | **grok** (or agy) | adversarial review by a *different* vendor = real information asymmetry |
 

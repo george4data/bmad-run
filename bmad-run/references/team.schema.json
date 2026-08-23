@@ -133,7 +133,7 @@
         "analyst":   { "engine": "claude", "model": "claude-opus-5", "effort": "high", "persona_skill": "bmad-agent-analyst" },
         "pm":        { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-pm" },
         "architect": { "engine": "claude", "model": "claude-opus-5",   "effort": "xhigh",  "persona_skill": "bmad-agent-architect" },
-        "ux":        { "engine": "claude", "model": "claude-opus-5", "effort": "xhigh", "persona_skill": "bmad-agent-ux-designer" },
+        "ux":        { "engine": "grok", "model": "grok-4.6", "effort": "xhigh", "persona_skill": "bmad-agent-ux-designer" },
         "scrummaster": { "engine": "claude", "model": "claude-sonnet-5", "effort": "high", "persona_skill": "bmad-agent-dev" },
         "dev":       { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-dev" },
         "reviewer":  { "engine": "grok", "model": "grok-4.6", "effort": "high", "launch_flags": ["--sandbox", "read-only", "--always-approve"], "yolo": true }

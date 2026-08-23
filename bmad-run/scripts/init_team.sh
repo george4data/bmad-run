@@ -133,6 +133,15 @@ else
   M_ARCH=''; M_DEV=''; M_PM=''; M_ANALYST=''; M_UX=''; M_SM=''
 fi
 
+# --max puts the UX designer on grok when it's installed (a different vendor
+# from Dev, at xhigh — the UX spec is built from). Balanced keeps UX on the
+# cheaper authoring engine. Overridden below only when Dev isn't already grok.
+UX_ENGINE="$DEV_ENGINE"
+if [ "$HAS_GROK" -eq 1 ] && [ "$DEV_ENGINE" != "grok" ] && [ "$PROFILE" = "max" ]; then
+  UX_ENGINE="grok"
+  M_UX='"model": "grok-4.6", "effort": "xhigh", '
+fi
+
 # agy reviewer policy: agy has no cmux hook/Feed integration, so babysitting its
 # permission prompts is the slowest, most error-prone path in the system. The
 # reviewer only READS code and writes findings, so we contain it instead:
@@ -166,7 +175,7 @@ cat > "$TARGET" <<EOF
     "analyst":   { "engine": "$DEV_ENGINE", ${M_ANALYST}"persona_skill": "bmad-agent-analyst" },
     "pm":        { "engine": "$DEV_ENGINE", ${M_PM}"persona_skill": "bmad-agent-pm" },
     "architect": { "engine": "$DEV_ENGINE", ${M_ARCH}"persona_skill": "bmad-agent-architect" },
-    "ux":        { "engine": "$DEV_ENGINE", ${M_UX}"persona_skill": "bmad-agent-ux-designer" },
+    "ux":        { "engine": "$UX_ENGINE", ${M_UX}"persona_skill": "bmad-agent-ux-designer" },
     "scrummaster": { "engine": "$DEV_ENGINE", ${M_SM}"persona_skill": "bmad-agent-dev" },
     "dev":       { "engine": "$DEV_ENGINE", ${M_DEV}"persona_skill": "bmad-agent-dev" },
     "reviewer":  $(review_block)
@@ -204,7 +213,11 @@ elif [ "$PROFILE" = "balanced" ]; then
   echo "Profile 'balanced': Opus on pm/architect/dev, Sonnet on analyst/ux/scrummaster."
   echo "For Opus on every authoring role: rm $TARGET && init_team.sh --max"
 else
-  echo "Profile 'max': Opus on every authoring role (analyst/ux at xhigh too)."
+  if [ "$UX_ENGINE" = "grok" ]; then
+    echo "Profile 'max': Opus on pm/architect/dev/analyst, grok-4.6/xhigh on ux, Sonnet/high on scrummaster."
+  else
+    echo "Profile 'max': Opus on every authoring role (analyst/ux at xhigh too)."
+  fi
   echo "For the cheaper mix: rm $TARGET && init_team.sh --balanced"
 fi
 echo

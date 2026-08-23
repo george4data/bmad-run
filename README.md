@@ -256,7 +256,7 @@ slash command is alias-only) and it's the only way to pin effort at spawn:
 | dev | `claude-opus-5` + **high** | same | many turns per story; xhigh is slow/costly there |
 | pm | `claude-opus-5` + high | same | PRD quality gates the whole run |
 | analyst | `claude-sonnet-5` + medium | `claude-opus-5` + high | elicitation is dialogue-bound — most turns ask, not reason |
-| ux | `claude-sonnet-5` + medium | `claude-opus-5` + **xhigh** | max spends here because the UX spec is built from, not just discussed |
+| ux | `claude-sonnet-5` + medium | `grok-4.6` + **xhigh** (if grok installed) | max spends here because the UX spec is built from, not just discussed; grok is a different vendor from Dev |
 | scrummaster | `claude-sonnet-5` + medium | `claude-sonnet-5` + high | runs `bmad-create-story`, which writes the context Dev implements from — never the place to save money |
 | reviewer | `grok-4.6` (grok) if installed, else `gemini-3.6-flash-high` (agy) | same | adversarial read, different vendor |
 | orchestrator | `claude-haiku-4-5` (or `grok-4.5` if no claude) | same | routing only, in both profiles |
@@ -265,8 +265,9 @@ Pick `--max` when the domain is unfamiliar or the UX *is* the product; balanced
 otherwise. Neither profile makes the scrummaster cheap: despite the name, it
 authors story context rather than just tracking status.
 
-Example — this is what `init_team.sh --max` scaffolds (the balanced profile
-differs only in the analyst/ux/scrummaster rows above):
+Example — this is what `init_team.sh --max` scaffolds when claude and grok are
+installed (the balanced profile differs only in the analyst/ux/scrummaster rows
+above; balanced keeps UX on Sonnet):
 
 ```json
 {
@@ -275,7 +276,7 @@ differs only in the analyst/ux/scrummaster rows above):
     "analyst":     { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-analyst" },
     "pm":          { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-pm" },
     "architect":   { "engine": "claude", "model": "claude-opus-5",   "effort": "xhigh",  "persona_skill": "bmad-agent-architect" },
-    "ux":          { "engine": "claude", "model": "claude-opus-5",   "effort": "xhigh",  "persona_skill": "bmad-agent-ux-designer" },
+    "ux":          { "engine": "grok",   "model": "grok-4.6",        "effort": "xhigh",  "persona_skill": "bmad-agent-ux-designer" },
     "scrummaster": { "engine": "claude", "model": "claude-sonnet-5", "effort": "high",   "persona_skill": "bmad-agent-dev" },
     "dev":         { "engine": "claude", "model": "claude-opus-5",   "effort": "high",   "persona_skill": "bmad-agent-dev" },
     "reviewer":    { "engine": "grok",   "model": "grok-4.6", "effort": "high",
