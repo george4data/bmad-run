@@ -1,6 +1,6 @@
 # Contributing to bmad-run
 
-Thanks for your interest! bmad-run is a Claude Code / Grok / Antigravity **skill** —
+Thanks for your interest! bmad-run is a Claude Code / Codex / Grok / Antigravity **skill** —
 mostly Markdown (the orchestrator's instructions) plus a handful of Bash + Python
 helper scripts. There is no build step and no package to compile.
 
@@ -18,7 +18,8 @@ helper scripts. There is no build step and no package to compile.
 Two invariants worth knowing before you change anything:
 
 1. **No headless agents.** Sub-agents are always interactive cmux sessions driven
-   via `cmux send` / `read-screen`. Don't introduce `claude -p` / `grok -p` / `agy -p`.
+   via `cmux send` / `read-screen`. Don't introduce `claude -p`, `codex exec`,
+   `grok -p`, or `agy -p`.
 2. **Two permission layers** (see [SKILL §0.6 / §5](bmad-run/SKILL.md)). Layer A is
    how the orchestrator answers a *sub-agent's* prompts (the project allow/ask/deny
    lists); Layer B is the orchestrator's *own* Bash guard
@@ -32,7 +33,7 @@ Two invariants worth knowing before you change anything:
 
 - `bash`, `python3` (3.8+) — preinstalled on macOS/Linux.
 - Optional, only to exercise the live orchestration path: [cmux](https://cmux.com),
-  `claude`, `grok`, `agy`, and a project with `npx bmad-method install` run in it.
+  `claude`, `codex`, `grok`, `agy`, and a project with `npx bmad-method install` run in it.
 
 Most contributions (scripts, schemas, the guard) can be tested **without** cmux.
 
@@ -49,6 +50,9 @@ python3 -m py_compile bmad-run/scripts/approve_cmux_loops.py
 for j in bmad-run/references/*.json; do
   python3 -c "import json,sys; json.load(open(sys.argv[1])); print('ok', sys.argv[1])" "$j"
 done
+
+# Mocked provider regression suite (no live cmux session required)
+bash tests/regression.sh
 ```
 
 ### Testing the permission guard
@@ -79,7 +83,15 @@ tmp="$(mktemp -d)"; mkdir -p "$tmp/.bmad"
 echo '{"orchestrator":{"engine":"claude","model":"haiku"},"roles":{}}' > "$tmp/.bmad/team.json"
 ( cd "$tmp" && bash "$OLDPWD/bmad-run/scripts/resolve_autonomy.sh" auto )
 cat "$tmp/.bmad/autonomy"   # -> auto
+cat "$tmp/.bmad/layout"     # -> horizontal (backward-compatible default)
 rm -rf "$tmp"
+```
+
+Also cover order-independent orientation parsing when changing invocation logic:
+
+```bash
+( cd "$tmp" && bash "$OLDPWD/bmad-run/scripts/resolve_autonomy.sh" vertical auto )
+cat "$tmp/.bmad/layout"     # -> vertical
 ```
 
 ### Testing model flags (incl. grok)
@@ -89,6 +101,8 @@ bash bmad-run/scripts/model_flags.sh grok grok-4.6 xhigh
 # -> --model 'grok-4.6' --effort xhigh
 bash bmad-run/scripts/model_flags.sh grok grok-4.6 max 2>/dev/null
 # -> --model 'grok-4.6' --effort xhigh   (max clamps)
+bash bmad-run/scripts/model_flags.sh codex gpt-5.6-sol high
+# -> --model 'gpt-5.6-sol' -c 'model_reasoning_effort="high"'
 ```
 
 ### Testing the installer
@@ -99,6 +113,8 @@ tmp="$(mktemp -d)"
 ls "$tmp/.claude/skills/bmad-run"   # SKILL.md, references/, scripts/ (no events_probe.sh)
 ( cd "$tmp" && bash "$OLDPWD/bmad-run/install.sh" --target grok )
 ls "$tmp/.grok/skills/bmad-run"     # same layout under .grok/skills
+( cd "$tmp" && bash "$OLDPWD/bmad-run/install.sh" --target codex )
+ls "$tmp/.agents/skills/bmad-run"   # Codex repo-scope skill location
 rm -rf "$tmp"
 ```
 
@@ -119,7 +135,7 @@ rm -rf "$tmp"
 ## Reporting issues
 
 Include your cmux version (`cmux version`), which engines you're using
-(`claude --version` / `grok version` / `agy --version`), and — if it's a turn-detection or
+(`claude --version` / `codex --version` / `grok version` / `agy --version`), and — if it's a turn-detection or
 permission issue — the relevant lines from `~/.cmuxterm/workstream.jsonl` and
 whether the session is registered in `~/.cmuxterm/claude-hook-sessions.json`.
 

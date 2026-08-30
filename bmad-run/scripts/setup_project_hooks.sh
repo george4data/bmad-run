@@ -3,12 +3,15 @@
 #
 # Idempotently merge the bmad-run auto-approval config into
 # <project>/.claude/settings.local.json (claude AND grok both read this) and
-# <project>/.grok/hooks/bmad-run-pretooluse.json (grok-native) so the
+# <project>/.grok/hooks/bmad-run-pretooluse.json (grok-native), and
+# <project>/.codex/hooks.json (Codex-native) so the
 # orchestrator never stalls on permission prompts for cmux terminal control/query:
 #   - permissions.allow: "Bash(cmux:*)" + the bmad-run helper scripts
-#   - hooks.PreToolUse(Bash): the approve_cmux_loops.py guard, which auto-approves
+#   - Claude/Grok PreToolUse(Bash): approve_cmux_loops.py auto-approves
 #     compound cmux poll loops (which allow-list patterns can't match) while still
 #     letting anything dangerous fall through to a normal prompt.
+#   - Codex PermissionRequest(Bash): the same policy returns Codex's native allow
+#     envelope; a Codex PreToolUse hook separately hard-denies the destructive set.
 #
 # Safe to run repeatedly: it dedupes allow entries and won't add the hook twice.
 # Prints "CHANGED ..." with what (if anything) it modified.
@@ -25,7 +28,7 @@ mkdir -p "$SETTINGS_DIR"
 [ -f "$TARGET" ] || printf '{}\n' > "$TARGET"
 
 python3 - "$TARGET" "$GUARD" "$SCRIPTS_DIR" <<'PY'
-import json, os, sys
+import json, os, shlex, sys
 
 target, guard, scripts_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 project = os.path.dirname(os.path.dirname(target))  # target = <project>/.claude/settings.local.json
@@ -42,11 +45,13 @@ allow = data.setdefault("permissions", {}).setdefault("allow", [])
 want = ["Bash(cmux:*)"]
 for name in ("await_idle.sh", "read_reply.sh", "send_prompt.sh", "layout.sh",
              "spawn_role.sh", "resolve_autonomy.sh", "model_flags.sh",
-             "check_models.sh"):
+             "check_models.sh", "sync_codex_skills.sh"):
     want.append(f"Bash(bash {os.path.join(scripts_dir, name)}:*)")
     want.append(f"Bash(bash .claude/skills/bmad-run/scripts/{name}:*)")
     want.append(f"Bash(bash .grok/skills/bmad-run/scripts/{name}:*)")
     want.append(f"Bash(bash {os.path.join(project, '.grok', 'skills', 'bmad-run', 'scripts', name)}:*)")
+    want.append(f"Bash(bash .agents/skills/bmad-run/scripts/{name}:*)")
+    want.append(f"Bash(bash {os.path.join(project, '.agents', 'skills', 'bmad-run', 'scripts', name)}:*)")
 
 # BMAD's own in-tree scripts: every persona/workflow skill runs
 # `python3 <project>/_bmad/scripts/resolve_customization.py` (and resolve_config.py)
@@ -60,8 +65,8 @@ for pyscript in ("resolve_customization.py", "resolve_config.py"):
     want.append(f"Bash(python3 _bmad/scripts/{pyscript}:*)")
 want.append(f"Bash(python3 {os.path.join(project, '_bmad', 'scripts')}/:*)")  # dir prefix (any _bmad script)
 
-# Conservative "safe dev" ops so SUB-AGENTS (their own claude/agy/grok sessions
-# read this same project settings file — grok loads .claude/settings.local.json)
+# Conservative "safe dev" ops so SUB-AGENTS using the Claude-compatible
+# settings path (Claude and Grok; Grok loads .claude/settings.local.json)
 # don't prompt the orchestrator for routine
 # read-only / in-tree work. Per SKILL §5 auto-approve list. Deliberately EXCLUDES
 # git push/reset/checkout/branch/clean/restore/rebase, rm, sudo — those stay gated.
@@ -209,9 +214,70 @@ if existing != grok_payload:
         f.write("\n")
     grok_hook_added = True
 
+# --- Codex-native hooks ------------------------------------------------------
+# Codex approval hooks use PermissionRequest, not a PreToolUse "allow". The
+# provider env marker makes the shared guard emit the right event-specific JSON.
+# A paired PreToolUse hook only hard-denies sudo/rm-rf/force-push; ordinary tools
+# remain governed by Codex's sandbox + approval policy.
+codex_dir = os.path.join(project, ".codex")
+os.makedirs(codex_dir, exist_ok=True)
+codex_hook_path = os.path.join(codex_dir, "hooks.json")
+try:
+    with open(codex_hook_path) as f:
+        codex_data = json.load(f)
+    if not isinstance(codex_data, dict):
+        codex_data = {}
+except Exception:
+    codex_data = {}
+codex_data.setdefault("description", "bmad-run project orchestration policy")
+codex_hooks = codex_data.setdefault("hooks", {})
+codex_command = f"BMAD_HOOK_PROVIDER=codex python3 {shlex.quote(guard)}"
+codex_hook_added = False
+
+for event in ("PreToolUse", "PermissionRequest"):
+    groups = codex_hooks.setdefault(event, [])
+    desired = {
+        "type": "command",
+        "command": codex_command,
+        "timeout": 10,
+        "statusMessage": "Checking bmad-run command policy",
+    }
+    present = False
+    for group in groups:
+        if group.get("matcher") != "Bash":
+            continue
+        kept = []
+        for handler in group.get("hooks", []):
+            is_ours = (
+                handler.get("type") == "command"
+                and "approve_cmux_loops.py" in handler.get("command", "")
+                and "BMAD_HOOK_PROVIDER=codex" in handler.get("command", "")
+            )
+            if not is_ours:
+                kept.append(handler)
+            elif not present:
+                kept.append(desired)
+                present = True
+                if handler != desired:
+                    codex_hook_added = True
+            else:
+                codex_hook_added = True  # remove duplicate bmad-run handlers
+        group["hooks"] = kept
+    if not present:
+        groups.append({
+            "matcher": "Bash",
+            "hooks": [desired],
+        })
+        codex_hook_added = True
+
+if codex_hook_added or not os.path.exists(codex_hook_path):
+    with open(codex_hook_path, "w") as f:
+        json.dump(codex_data, f, indent=2)
+        f.write("\n")
+
 print(
     f"CHANGED allow+={added_allow} ask+={added_ask} deny+={added_deny} "
     f"pruned={pruned} hook_added={added_hook} grok_hook_added={grok_hook_added} "
-    f"target={target}"
+    f"codex_hook_added={codex_hook_added} target={target} codex_target={codex_hook_path}"
 )
 PY

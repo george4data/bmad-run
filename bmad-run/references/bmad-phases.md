@@ -8,6 +8,11 @@ artifact it produces, and whether it is a human-approval gate.
 Skills are invoked by name (e.g. `bmad-prd`); agent menu triggers (e.g. `CP`)
 work only after that agent's persona is loaded.
 
+**Codex invocation rule:** prefix every explicit skill with `$` in a Codex pane
+(`$bmad-prd`, `$bmad-agent-pm`, `$bmad-code-review`). Menu triggers remain bare.
+Codex must have those BMAD skills installed under `.agents/skills/`; otherwise
+send an inlined brief as described in SKILL §7.
+
 Source of truth: https://docs.bmad-method.org/reference/workflow-map/
 Agents: https://docs.bmad-method.org/reference/agents/
 
@@ -61,8 +66,8 @@ reviewer sessions.
 |---|---|---|---|---|
 | Sprint planning (once) | ScrumMaster | `bmad-sprint-planning` | `sprint-status.yaml` | no |
 | Create story | ScrumMaster | `bmad-create-story` | `story-<slug>.md` | no |
-| Implement story | Dev (claude) | `bmad-dev-story` | working code + tests | optional (high-risk) |
-| Code review | Reviewer (**agy**, different model) | inlined review brief (agy can't resolve BMAD skills — see SKILL §7); claude reviewers: `bmad-code-review` | approved / changes requested | per-story optional |
+| Implement story | Dev (claude/grok/codex) | `bmad-dev-story` (Codex: `$bmad-dev-story`) | working code + tests | optional (high-risk) |
+| Code review | Reviewer (prefer a different provider) | agy/inaccessible skill: inlined brief; claude/grok: `bmad-code-review`; Codex: `$bmad-code-review` | approved / changes requested | per-story optional |
 | Correct course (mid-sprint change) | PM | `bmad-correct-course` | updated plan/re-route | maybe |
 | Sprint status | ScrumMaster | `bmad-sprint-status` | status update | no |
 | Retrospective (per epic) | any | `bmad-retrospective` | lessons learned | no |

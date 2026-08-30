@@ -6,9 +6,10 @@
 # record it in run-state).
 #
 # [model]  : engine model ID/alias, e.g. claude-opus-5, 'claude-opus-5[1m]',
-#            gemini-3.6-flash-high, grok-4.6. Also via SPAWN_MODEL env.
+#            gemini-3.6-flash-high, grok-4.6, gpt-5.6-sol.
 # [effort] : reasoning effort — claude low|medium|high|xhigh|max,
-#            grok low|medium|high|xhigh, agy low|medium|high.
+#            grok low|medium|high|xhigh, agy low|medium|high,
+#            codex low|medium|high|xhigh|max|ultra.
 #            Also via SPAWN_EFFORT env. Both are passed as LAUNCH FLAGS
 #            (--model/--effort) by model_flags.sh, NOT via the /model slash
 #            command: that is deterministic and is the only way to pin effort at
@@ -22,7 +23,7 @@
 set -euo pipefail
 
 ROLE="${1:?usage: spawn_role.sh <role> <engine> [cwd] [model] [persona_skill] [launch_flags] [effort]}"
-ENGINE="${2:?engine required (claude|agy|grok)}"
+ENGINE="${2:?engine required (claude|agy|grok|codex)}"
 CWD="${3:-$PWD}"
 MODEL="${4:-${SPAWN_MODEL:-}}"
 PERSONA="${5:-}"
@@ -60,7 +61,7 @@ settle() {
   while [ "$(date +%s)" -lt "$end" ]; do
     screen="$(cmux read-screen $WSARG --surface "$TARGET" --lines 14 2>/dev/null || true)"
     case "$screen" in
-      # claude: numbered ("1. Yes…"); agy/grok: arrow-select preset on "Yes, I trust"
+      # claude: numbered ("1. Yes…"); agy/grok/codex: interactive selection.
       # — send '1' then Enter to cover both (the extra key is a no-op for each).
       *"Do you trust"*|*"trust the contents"*|*"Trust this folder"*|*"Trust this project"*)
         cmux send $WSARG --surface "$TARGET" "1"; cmux send-key $WSARG --surface "$TARGET" Enter; sleep 2; stable=0; continue ;;
@@ -70,6 +71,12 @@ settle() {
       |*"Thinking"*|*"Working"*|*"Running"*|*"Generating"*) stable=0 ;;
       *"? for shortcuts"*|*"waiting for input"*|*"Type a message"*|*"╰"*"╯"*)
         stable=$((stable+1)); [ "$stable" -ge 2 ] && return 0 ;;
+      *"›"*)
+        if [ "$ENGINE" = "codex" ]; then
+          stable=$((stable+1)); [ "$stable" -ge 2 ] && return 0
+        else
+          stable=0
+        fi ;;
       *) stable=0 ;;
     esac
     sleep 2
@@ -89,7 +96,8 @@ case "$ENGINE" in
   claude) send "claude${MFLAGS:+ $MFLAGS}${FLAGS:+ $FLAGS}" ;;
   agy)    send "agy${MFLAGS:+ $MFLAGS}${FLAGS:+ $FLAGS}" ;;
   grok)   send "GROK_DEFAULT_SELECTED_PERMISSION=allow_once grok${MFLAGS:+ $MFLAGS}${FLAGS:+ $FLAGS}" ;;
-  *) echo "ERROR: unknown engine '$ENGINE' (claude|agy|grok)" >&2; exit 1 ;;
+  codex)  send "codex --no-alt-screen${MFLAGS:+ $MFLAGS}${FLAGS:+ $FLAGS}" ;;
+  *) echo "ERROR: unknown engine '$ENGINE' (claude|agy|grok|codex)" >&2; exit 1 ;;
 esac
 
 # Wait for boot + trust dialog before issuing in-session commands.
@@ -100,13 +108,16 @@ settle 90 || true
 if [ -n "$MODEL" ]; then
   SCR="$(cmux read-screen $WSARG --surface "$TARGET" --lines 30 2>/dev/null || true)"
   case "$SCR" in
-    *"issue with the selected model"*|*"may not exist"*|*"unknown flag"*|*"Unknown model"*|*"invalid model"*)
+    *"issue with the selected model"*|*"may not exist"*|*"unknown flag"*|*"Unknown model"*|*"invalid model"*|*"unsupported reasoning effort"*)
       echo "WARN: '$ENGINE' rejected model '$MODEL' (effort='${EFFORT:-default}') for role '$ROLE'. Check .bmad/team.json." >&2 ;;
   esac
 fi
 
 # Load BMAD persona/skill if requested (a real turn; may pause on a §5 prompt)
 if [ -n "$PERSONA" ]; then
+  if [ "$ENGINE" = "codex" ]; then
+    case "$PERSONA" in \$*) ;; *) PERSONA="\$$PERSONA" ;; esac
+  fi
   send "$PERSONA"
   settle 120 || true
 fi

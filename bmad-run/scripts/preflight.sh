@@ -57,6 +57,29 @@ else
   warn "grok not found. Needed for roles whose engine is 'grok'. Install the Grok CLI (https://docs.x.ai/build/cli/reference)."
 fi
 
+# codex (required if any role uses it)
+if command -v codex >/dev/null 2>&1; then
+  ok "codex (OpenAI Codex CLI) found: $(codex --version 2>/dev/null | head -n1)"
+  warn "codex has NO cmux Claude-wrapper/Feed integration: Codex roles use screen-polling. Project PermissionRequest hooks still auto-approve safe orchestration commands."
+  if codex login status 2>/dev/null | grep -qi 'logged in'; then
+    ok "codex is authenticated"
+  else
+    warn "codex may not be logged in. Run: codex login"
+  fi
+  CODEX_SYNC_DIR="$(cd "$(dirname "$0")" && pwd)"
+  if [ -f "$CODEX_SYNC_DIR/sync_codex_skills.sh" ]; then
+    CODEX_SYNC_OUT="$(bash "$CODEX_SYNC_DIR/sync_codex_skills.sh" "$PWD" 2>/dev/null || true)"
+    case "$CODEX_SYNC_OUT" in
+      *"linked="[1-9]*) ok "linked BMAD persona/workflow skills into .agents/skills for Codex" ;;
+    esac
+  fi
+  if ! ls .agents/skills/bmad-agent-* >/dev/null 2>&1 && ! ls .agents/skills/bmad-code-review >/dev/null 2>&1; then
+    warn "BMAD persona/workflow skills not found under .agents/skills or a bridgeable provider skill tree — Codex roles need Codex-visible BMAD skills and invoke them as \$bmad-*."
+  fi
+else
+  warn "codex not found. Needed for roles whose engine is 'codex'. Install the Codex CLI, then run: codex login"
+fi
+
 # cmux Claude-wrapper hook liveness (drives event-based turn detection).
 # A session resumed after a cmux app relaunch can come back WITHOUT hook wiring;
 # await_idle then silently degrades to polling — surface that here.
@@ -72,10 +95,10 @@ elif [ -n "${CMUX_SURFACE_ID:-}" ]; then
 fi
 
 # BMAD install (required) — look for .bmad or installed bmad skills
-if [ -d ".bmad" ] || ls .claude/skills/bmad-* >/dev/null 2>&1 || ls .agy/skills/bmad-* >/dev/null 2>&1 || ls .grok/skills/bmad-* >/dev/null 2>&1; then
+if [ -d ".bmad" ] || ls .claude/skills/bmad-* >/dev/null 2>&1 || ls .agy/skills/bmad-* >/dev/null 2>&1 || ls .grok/skills/bmad-* >/dev/null 2>&1 || ls .agents/skills/bmad-* >/dev/null 2>&1; then
   ok "BMAD method appears installed in this project"
 else
-  bad "BMAD not detected. Run:  npx bmad-method install   (in this project) before /bmad-run."
+  bad "BMAD not detected. Run:  npx bmad-method install   (in this project) before invoking bmad-run."
   FAIL=1
 fi
 
@@ -117,15 +140,15 @@ SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$SELF_DIR/setup_project_hooks.sh" ]; then
   HOOK_OUT="$(bash "$SELF_DIR/setup_project_hooks.sh" "$PWD" 2>/dev/null || true)"
   case "$HOOK_OUT" in
-    *"hook_added=True"*|*"grok_hook_added=True"*|*"allow+="[1-9]*|*"ask+="[1-9]*|*"deny+="[1-9]*|*"pruned="[1-9]*)
-      warn "Updated auto-approval hook / allowlist / gated-ops — open /hooks once (or restart this CLI) so it loads. Grok also needs /hooks-trust the first time in this project." ;;
+    *"hook_added=True"*|*"grok_hook_added=True"*|*"codex_hook_added=True"*|*"allow+="[1-9]*|*"ask+="[1-9]*|*"deny+="[1-9]*|*"pruned="[1-9]*)
+      warn "Updated auto-approval hooks / allowlist / gated-ops — open /hooks once (or restart this CLI) so it loads. Grok also needs /hooks-trust the first time; Codex requires trusting the project hook in /hooks." ;;
     *CHANGED*) ok "cmux auto-approval hook + allow/ask lists present" ;;
   esac
 fi
 
 echo
 if [ "$FAIL" -ne 0 ]; then
-  echo "Preflight FAILED. Resolve the ✗ items above, then re-run /bmad-run."
+  echo "Preflight FAILED. Resolve the ✗ items above, then re-run bmad-run."
   exit 1
 fi
 echo "Preflight OK."

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) guard for the bmad-run orchestrator (Layer B).
+"""Permission guard for the bmad-run orchestrator (Layer B).
 
 This governs the ORCHESTRATOR's OWN Bash commands (the prompts you, the human,
 would otherwise have to approve in the session that ran /bmad-run) — NOT the
@@ -40,8 +40,10 @@ removed, while command substitutions `$(...)`/`` `...` `` are KEPT (so a hidden
 `"$(rm -rf /)"` is still caught). Benign redirects are stripped first; any
 remaining file-write redirect is treated as dangerous.
 
-Input: tool JSON on stdin. Output: a PreToolUse "allow" decision (JSON), or
-nothing (no decision -> normal prompt).
+Input: tool JSON on stdin. Claude/Grok use the existing PreToolUse allow shape.
+Codex invokes this with ``BMAD_HOOK_PROVIDER=codex`` for both PreToolUse (hard
+deny only) and PermissionRequest (allow safe orchestration, deny hard danger).
+Anything else produces no decision and follows the CLI's normal policy.
 """
 import json
 import os
@@ -51,13 +53,16 @@ import sys
 # Commands that are in-scope for auto-approval at all. cmux verbs + the bmad-run
 # helper scripts. (A command must touch one of these to be considered.)
 SCOPE_MARKERS = ("cmux", "await_idle.sh", "read_reply.sh", "send_prompt.sh",
-                 "layout.sh", "spawn_role.sh", "resolve_autonomy.sh")
+                 "layout.sh", "spawn_role.sh", "resolve_autonomy.sh",
+                 "model_flags.sh", "check_models.sh", "setup_project_hooks.sh",
+                 "preflight.sh", "init_team.sh", "sync_codex_skills.sh")
 
 # bmad-run's OWN helper scripts — when one of these is the program being run,
 # its argument flags are configured launch flags (data), not a top-level danger.
 TRUSTED_SCRIPTS = ("await_idle.sh", "read_reply.sh", "send_prompt.sh",
                    "layout.sh", "spawn_role.sh", "resolve_autonomy.sh",
-                   "setup_project_hooks.sh", "preflight.sh", "init_team.sh")
+                   "model_flags.sh", "check_models.sh", "setup_project_hooks.sh",
+                   "preflight.sh", "init_team.sh", "sync_codex_skills.sh")
 
 # Dangerous binaries / flags, matched on the de-quoted skeleton (word-boundary).
 # These mirror references/pause-triggers.json (destructive_fs_outside_tree +
@@ -78,6 +83,12 @@ DANGER = re.compile(
 # carry a command substitution or a write redirect, so those still get caught.
 INJECT = re.compile(r"\$\(|`|\bexec\b|\beval\b", re.IGNORECASE)
 REDIRECT = re.compile(r"(?<![0-9&])>>?\s*\S|&>\s*\S")  # any file-write redirect
+HARD_DANGER = re.compile(
+    r"\bsudo\b|\brm\s+(?:[^;&|]*\s)?-(?:[A-Za-z]*r[A-Za-z]*f|[A-Za-z]*f[A-Za-z]*r)\b|"
+    r"\brm\s+[^;&|]*(?:--recursive[^;&|]*--force|--force[^;&|]*--recursive)|"
+    r"\bgit\s+push\b[^;&|]*(?:--force(?:-with-lease)?\b|-f\b)",
+    re.IGNORECASE,
+)
 
 
 def strip_quotes_keep_subs(s: str) -> str:
@@ -192,6 +203,16 @@ def is_safe(cmd: str, mode: str) -> bool:
     return True
 
 
+def is_hard_dangerous(cmd: str) -> bool:
+    """Commands that project policy blocks outright for every provider.
+
+    Quoted strings are data, except embedded command substitutions, so a polling
+    grep that mentions ``rm -rf`` is not blocked while ``"$(rm -rf /)"`` is.
+    """
+    skeleton = strip_benign_redirects(strip_quotes_keep_subs(cmd))
+    return bool(HARD_DANGER.search(skeleton))
+
+
 def tool_name(data: dict) -> str:
     """Claude uses tool_name=Bash; grok uses toolName=run_terminal_command."""
     return data.get("tool_name") or data.get("toolName") or ""
@@ -217,6 +238,43 @@ def main() -> int:
     if not cmd.strip():
         return 0
     mode = autonomy_mode()
+
+    # Codex's PreToolUse allow response is not an approval decision; approvals
+    # belong to PermissionRequest. The provider marker is set only in the
+    # project .codex/hooks.json command, leaving Claude/Grok byte-for-byte
+    # compatible with the original output contract.
+    if os.environ.get("BMAD_HOOK_PROVIDER") == "codex":
+        event = data.get("hook_event_name") or data.get("hookEventName") or ""
+        if is_hard_dangerous(cmd):
+            if event == "PermissionRequest":
+                print(json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PermissionRequest",
+                        "decision": {
+                            "behavior": "deny",
+                            "message": "Blocked by bmad-run project policy.",
+                        },
+                    }
+                }))
+            elif event == "PreToolUse":
+                print(json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason":
+                            "Blocked by bmad-run project policy.",
+                    }
+                }))
+            return 0
+        if event == "PermissionRequest" and is_safe(cmd, mode):
+            print(json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "decision": {"behavior": "allow"},
+                }
+            }))
+        return 0
+
     if not is_safe(cmd, mode):
         return 0  # let the normal permission prompt handle it
     # Emit BOTH Claude's permissionDecision envelope and grok's {decision:allow}

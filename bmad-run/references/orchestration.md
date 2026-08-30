@@ -47,12 +47,13 @@ Key consequences for layout:
 - All layout verbs take `--focus false` — NEVER steal the human's focus while
   building layout in the background.
 
-## R1. The layout — agents are split panes in the PROJECT'S workspace
+## R1. The layout — horizontal or vertical panes in the PROJECT'S workspace
 
 **One workspace == one project** (the sidebar lists projects you run in parallel).
 The orchestrator already runs inside the project's workspace, so build all agents
 as visible split PANES in **that same workspace** — never spin a second workspace.
-Lay them out as a 3×2 grid (≤3 columns, wrapping):
+Horizontal is the default: orchestrator left, agents in a 3x2 grid (at most
+three agent columns):
 
 ```
 Workspace: <project>
@@ -63,13 +64,29 @@ Workspace: <project>
 └────────────┴───────┴─────────┴──────────┘
 ```
 
+Vertical mode puts the orchestrator on top and agents in a 2x3 grid:
+
+```
+┌─────────────────────────────┐
+│ orchestrator (you)          │
+├──────────────┬──────────────┤
+│ PM           │ Analyst      │
+├──────────────┼──────────────┤
+│ Architect    │ UX           │
+├──────────────┼──────────────┤
+│ Dev          │ Reviewer     │
+└──────────────┴──────────────┘
+```
+
 > **Do NOT build the grid with `new-workspace --layout` or `--command`.** A pane
-> whose `command` launches `claude`/`grok`/`agy` becomes a cmux *agent* surface and is not
+> whose `command` launches `claude`/`codex`/`grok`/`agy` becomes a cmux *agent* surface and is not
 > reliably drivable as a terminal. Instead make plain TERMINAL panes with
 > `new-split`, then TYPE the engine in with `cmux send "claude"` + Enter (the
 > proven-drivable path). And see R1c — every op needs `--workspace`.
 
-Build it with `scripts/layout.sh grid` (or a phase subset: `brainstorm|design|dev`).
+Build it with `scripts/layout.sh grid "$PWD" horizontal` or
+`scripts/layout.sh grid "$PWD" vertical` (phase subsets:
+`brainstorm|design|dev`).
 It splits panes off the orchestrator's own pane (only the first split shrinks it),
 launches each engine by typing it in, switches model, loads persona, renames tabs,
 sets status, and prints `WORKSPACE=` + a `ROLE=/SURFACE=` line per agent. Manual:
@@ -82,6 +99,11 @@ B=$(cmux new-split right --workspace "$WS" --surface <A-ref> --focus false --id-
 # ... then split DOWN from each column for row 2. Capture each new surface ref.
 cmux send --workspace "$WS" --surface <ref> 'claude'; cmux send-key --workspace "$WS" --surface <ref> Enter
 ```
+
+For vertical mode, the first agent split is `down` from the orchestrator, the
+second is `right` from that first agent, and remaining agents split `down` in
+two-column row-major order. Persist `layout.orientation` in run-state so resume
+and replacement panes retain the selected topology.
 
 ## R1c. Surface addressing — ALWAYS pass `--workspace` (hard rule)
 
@@ -103,15 +125,16 @@ Layout knobs you may use:
 - A secondary view for one agent (e.g. browser next to Reviewer): add a SURFACE in
   that agent's pane, not a new pane: `cmux new-surface --pane <ref> --type browser --focus false`.
 
-## R1b. Launch the role's CLI in its surface — model AND effort are LAUNCH FLAGS
+## R1b. Launch the role's CLI — provider-specific model + effort configuration
 
-**Set the model and the reasoning effort when you launch, not afterwards.**
-`claude`, `grok`, and `agy` all take `--model` and `--effort`, so one typed
-command puts the role on exactly the right model at exactly the right depth:
+**Set the model and reasoning effort when you launch, not afterwards.** Claude,
+Grok, and Agy take `--model` + `--effort`; Codex takes `--model` plus the config
+override `-c model_reasoning_effort=...`:
 
 ```bash
 cmux send --workspace <ws> --surface <ref> "claude --model 'claude-opus-5' --effort xhigh"
 cmux send --workspace <ws> --surface <ref> "GROK_DEFAULT_SELECTED_PERMISSION=allow_once grok --model 'grok-4.6' --effort xhigh"
+cmux send --workspace <ws> --surface <ref> "codex --no-alt-screen --model 'gpt-5.6-sol' -c 'model_reasoning_effort=\"xhigh\"' --sandbox workspace-write --ask-for-approval on-request"
 cmux send-key --workspace <ws> --surface <ref> Enter
 ```
 
@@ -128,13 +151,18 @@ Why launch flags rather than the `/model` slash command:
 
 Effort values — **claude:** `low|medium|high|xhigh|max`; **grok:**
 `low|medium|high|xhigh` (`max` clamps to `xhigh`); **agy:** `low|medium|high`
-(higher values clamp to `high`). An effort a model doesn't support is ignored, not
-an error. Guidance: architect `xhigh`, dev `high`, pm `high`, analyst/ux `medium`,
+(higher values clamp to `high`); **Codex:** model-specific
+`low|medium|high|xhigh|max|ultra`. Guidance: architect `xhigh`, dev `high`, pm `high`, analyst/ux `medium`,
 scrummaster/orchestrator `low`.
 
 Grok launches also prefix `GROK_DEFAULT_SELECTED_PERMISSION=allow_once` so the
 permission card's default row is allow-once, not "Always allow on all sessions"
 (grok's stock default — never confirm that row).
+
+Codex launches always use `--no-alt-screen` so terminal scrollback survives for
+sentinel parsing. Author roles use `--sandbox workspace-write
+--ask-for-approval on-request`; reviewers use `--sandbox read-only
+--ask-for-approval never`. Never use Codex's dangerous bypass flag.
 
 `scripts/model_flags.sh <engine> [model] [effort]` builds the flag string from
 `team.json` (it quotes `[1m]` IDs and resolves agy's effort suffixes);
@@ -144,12 +172,17 @@ ID does NOT fail a launch, the CLI just boots on something else.
 
 **Changing model/effort mid-run** (the session is already live, so flags are out):
 send the slash commands and let it settle —
-`'/model claude-opus-5'` and `'/effort xhigh'`. This is also how the ORCHESTRATOR
+`'/model claude-opus-5'` and `'/effort xhigh'`; in Codex use `/model` and
+`/reasoning`. This is also how the ORCHESTRATOR
 puts itself on its cheap model: it was already running when `/bmad-run` started,
 so it can't be relaunched with flags (`orchestrator.switch_model_in_session`).
 
 Then load the persona:
 `cmux send --workspace <ws> --surface <ref> '<persona_skill>'` + Enter
+
+For Codex, explicit skills require a `$` prefix: `$bmad-agent-pm`,
+`$bmad-code-review`, and so on. The helpers add it for `persona_skill`; later
+workflow prompts must add it themselves.
 
 Name the tab so the sidebar is readable:
 `cmux rename-tab --surface <ref> "PM (John)"`  (or `rename-workspace` for the group).
@@ -198,7 +231,7 @@ fire-and-forget nudges ("continue", "1") where no reply needs parsing.
 
 ---
 
-## R3. Turn-completion detection — agent-hook events (claude) + polling (grok/agy)
+## R3. Turn-completion detection — Claude events + polling (Codex/Grok/Agy)
 
 **Claude roles need NO hook setup** — the cmux Claude wrapper (Claude Code
 integration, on by default) fires `agent.hook.Stop` / `agent.hook.PermissionRequest`
@@ -223,11 +256,14 @@ relies on:
   hook wiring (bare `claude --resume`). `await_idle.sh` auto-falls back to
   polling when no session is registered for the surface; preflight warns.
 
-**agy and grok roles have no cmux hook/Feed integration** (not in cmux's
-Claude-wrapper matrix) — they always use the polling path: screen-marker
+**Codex, agy, and grok roles have no cmux Claude-wrapper/Feed integration** —
+they always use the polling path: screen-marker
 heuristics in `await_idle.sh`, 2s interval, 2 consecutive idle reads. grok
 still loads `.claude/settings.local.json` permissions + PreToolUse hooks, and
-scans `.claude/skills/` for BMAD personas.
+scans `.claude/skills/` for BMAD personas. Codex discovers skills under
+`.agents/skills/` and loads project policy from `.codex/hooks.json`. Preflight
+runs `sync_codex_skills.sh` to link missing BMAD skills from the existing
+provider tree; existing Codex-native skills are preserved.
 
 Grok TUI chrome (verified grok 1.0.5 / cmux 0.64.x): a turn shows
 `Waiting for response…` and `Esc:cancel` in the *live* viewport; the composer
@@ -238,12 +274,13 @@ not a prompt; do not match it as `needs_input`.
 
 **Never read the substantive reply until idle is confirmed.**
 
-`scripts/await_idle.sh <surface> [timeout_seconds]` implements: start event
+`scripts/await_idle.sh <surface> [timeout_seconds] [engine]` implements: start event
 listener in background, poll in foreground, and return with an exit code:
 
 - **0 idle** — turn complete; read the reply (R4).
 - **3 needs_input** — the agent paused on a permission/confirmation prompt. This
-  is the #1 cause of apparent "hangs": a sub-agent is its OWN `claude`/`grok`/`agy`
+  is the #1 cause of apparent "hangs": a sub-agent is its OWN
+  `claude`/`codex`/`grok`/`agy`
   session with its OWN prompts, and it sits there until you answer. On exit 3:
   read the screen, classify per SKILL §5, send the keystroke (`answer_prompt`,
   R5), then call `await_idle` again. Loop until you get 0.
@@ -252,7 +289,7 @@ listener in background, poll in foreground, and return with an exit code:
 So the per-turn pattern is:
 ```bash
 while :; do
-  bash "$BR/scripts/await_idle.sh" "$REF" 600; rc=$?
+  bash "$BR/scripts/await_idle.sh" "$REF" 600 "$ENGINE"; rc=$?
   case $rc in
     0) break ;;                                   # done
     3) # answer the prompt, then keep waiting
@@ -289,8 +326,8 @@ content and findings only.
 
 ## R5. answer_prompt — respond to a sub-agent's permission/confirmation prompt
 
-When `read-screen` shows the agent is asking permission (Claude tool-use prompt,
-grok approval card, agy confirmation), classify it per SKILL.md Section 5, then
+When `read-screen` shows the agent is asking permission (Claude/Codex tool-use
+prompt, grok approval card, agy confirmation), classify it per SKILL.md Section 5, then
 send the keystroke the TUI expects.
 
 Claude Code tool-permission prompt (typical): options like
@@ -332,6 +369,13 @@ inverse of Claude). Grok's native YOLO flag is `--always-approve` (Claude-compat
 alias `--dangerously-skip-permissions`); `--sandbox` requires a profile
 (`read-only` for a reviewer). `--permission-mode default` overrides a user's
 global always-approve so a non-yolo grok role still prompts.
+
+Codex roles use the project `.codex/hooks.json`. Its `PermissionRequest` hook
+auto-allows only safe bmad-run orchestration commands; unrelated requests fall
+through to Codex's normal prompt. Read the visible choices and approve only once.
+The paired `PreToolUse` hook hard-denies `sudo`, `rm -rf`, and force-push. A
+read-only reviewer with `--ask-for-approval never` remains sandboxed and simply
+receives failures for prohibited writes.
 
 If you classify the action as "ask the human" (destructive/out-of-scope):
 

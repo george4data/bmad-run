@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# init_team.sh [--max] — write a sensible default .bmad/team.json if absent.
+# init_team.sh [--max] [--engine auto|claude|grok|agy|codex]
+# Write a sensible default .bmad/team.json if absent.
 # Detects which engines are installed and assigns roles accordingly.
 #
 #   init_team.sh          BALANCED profile (default) — Opus only where it pays.
@@ -9,15 +10,20 @@
 set -euo pipefail
 
 PROFILE="balanced"
+REQUESTED_ENGINE="auto"
 while [ $# -gt 0 ]; do
   case "$1" in
     --max) PROFILE="max" ;;
     --balanced) PROFILE="balanced" ;;
+    --engine) REQUESTED_ENGINE="${2:?--engine requires auto|claude|grok|agy|codex}"; shift ;;
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "unknown arg: $1 (expected --max or --balanced)" >&2; exit 1 ;;
+    *) echo "unknown arg: $1 (expected --max, --balanced, or --engine)" >&2; exit 1 ;;
   esac
   shift
 done
+case "$REQUESTED_ENGINE" in auto|claude|grok|agy|codex) ;;
+  *) echo "bad --engine: $REQUESTED_ENGINE (auto|claude|grok|agy|codex)" >&2; exit 1 ;;
+esac
 
 mkdir -p .bmad
 TARGET=".bmad/team.json"
@@ -30,29 +36,45 @@ fi
 HAS_CLAUDE=0; command -v claude >/dev/null 2>&1 && HAS_CLAUDE=1
 HAS_AGY=0;    command -v agy    >/dev/null 2>&1 && HAS_AGY=1
 HAS_GROK=0;   command -v grok   >/dev/null 2>&1 && HAS_GROK=1
+HAS_CODEX=0;  command -v codex  >/dev/null 2>&1 && HAS_CODEX=1
 
 # Orchestrator: prefer CLAUDE when available — cmux Feed + event-driven idle.
 # grok is next: it reads .claude/settings.local.json (permissions + PreToolUse)
-# so Layer B auto-approval still works, but idle is screen-polling. agy last.
+# so Layer B auto-approval still works, but idle is screen-polling. Preserve the
+# existing agy fallback before adding Codex as the final automatic fallback.
 # Keep it cheap: it only routes. (No/low effort — routing shouldn't reason hard.)
-if [ "$HAS_CLAUDE" -eq 1 ]; then
+if [ "$REQUESTED_ENGINE" = "codex" ]; then
+  ORCH_ENGINE="codex"; ORCH_MODEL="gpt-5.6-luna"; ORCH_EFFORT="low"
+elif [ "$REQUESTED_ENGINE" = "claude" ]; then
+  ORCH_ENGINE="claude"; ORCH_MODEL="claude-haiku-4-5"; ORCH_EFFORT=""
+elif [ "$REQUESTED_ENGINE" = "grok" ]; then
+  ORCH_ENGINE="grok"; ORCH_MODEL="grok-4.5"; ORCH_EFFORT="low"
+elif [ "$REQUESTED_ENGINE" = "agy" ]; then
+  ORCH_ENGINE="agy"; ORCH_MODEL="gemini-3.6-flash-low"; ORCH_EFFORT="low"
+elif [ "$HAS_CLAUDE" -eq 1 ]; then
   ORCH_ENGINE="claude"; ORCH_MODEL="claude-haiku-4-5"; ORCH_EFFORT=""
 elif [ "$HAS_GROK" -eq 1 ]; then
   ORCH_ENGINE="grok"; ORCH_MODEL="grok-4.5"; ORCH_EFFORT="low"
 elif [ "$HAS_AGY" -eq 1 ]; then
   ORCH_ENGINE="agy"; ORCH_MODEL="gemini-3.6-flash-low"; ORCH_EFFORT="low"
+elif [ "$HAS_CODEX" -eq 1 ]; then
+  ORCH_ENGINE="codex"; ORCH_MODEL="gpt-5.6-luna"; ORCH_EFFORT="low"
 else
   ORCH_ENGINE="claude"; ORCH_MODEL="claude-haiku-4-5"; ORCH_EFFORT=""
 fi
 
 # Dev prefers claude (event-driven idle + native BMAD skills); grok next
-# (scans .claude/skills/ so BMAD personas work); agy last.
-if [ "$HAS_CLAUDE" -eq 1 ]; then
+# (scans .claude/skills/ so BMAD personas work); preserve agy next, then Codex.
+if [ "$REQUESTED_ENGINE" != "auto" ]; then
+  DEV_ENGINE="$REQUESTED_ENGINE"
+elif [ "$HAS_CLAUDE" -eq 1 ]; then
   DEV_ENGINE="claude"
 elif [ "$HAS_GROK" -eq 1 ]; then
   DEV_ENGINE="grok"
 elif [ "$HAS_AGY" -eq 1 ]; then
   DEV_ENGINE="agy"
+elif [ "$HAS_CODEX" -eq 1 ]; then
+  DEV_ENGINE="codex"
 else
   DEV_ENGINE="claude"
 fi
@@ -69,11 +91,14 @@ pick_reviewer() {
     REVIEW_ENGINE="agy"; REVIEW_MODEL="gemini-3.6-flash-high"; REVIEW_EFFORT="high"
   elif [ "$other" != "claude" ] && [ "$HAS_CLAUDE" -eq 1 ]; then
     REVIEW_ENGINE="claude"; REVIEW_MODEL="claude-opus-5"; REVIEW_EFFORT="high"
+  elif [ "$other" != "codex" ] && [ "$HAS_CODEX" -eq 1 ]; then
+    REVIEW_ENGINE="codex"; REVIEW_MODEL="gpt-5.6-sol"; REVIEW_EFFORT="high"
   else
     REVIEW_ENGINE="$DEV_ENGINE"
     case "$DEV_ENGINE" in
       grok)   REVIEW_MODEL="grok-4.6"; REVIEW_EFFORT="high" ;;
       claude) REVIEW_MODEL="claude-opus-5"; REVIEW_EFFORT="high" ;;
+      codex)  REVIEW_MODEL="gpt-5.6-sol"; REVIEW_EFFORT="high" ;;
       *)      REVIEW_MODEL=""; REVIEW_EFFORT="" ;;
     esac
   fi
@@ -129,6 +154,23 @@ elif [ "$DEV_ENGINE" = "grok" ]; then
     M_UX='"model": "grok-4.5", "effort": "medium", '
     M_SM='"model": "grok-4.6", "effort": "medium", '
   fi
+elif [ "$DEV_ENGINE" = "codex" ]; then
+  # Codex uses model_reasoning_effort (model_flags.sh maps the shared field).
+  # Keep authoring roles in workspace-write/on-request; the reviewer below is
+  # separately contained in read-only/never.
+  C_AUTHOR='"launch_flags": ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"], '
+  M_ARCH='"model": "gpt-5.6-sol", "effort": "xhigh", '"$C_AUTHOR"
+  M_DEV='"model": "gpt-5.6-sol", "effort": "high", '"$C_AUTHOR"
+  M_PM='"model": "gpt-5.6-sol", "effort": "high", '"$C_AUTHOR"
+  if [ "$PROFILE" = "max" ]; then
+    M_ANALYST='"model": "gpt-5.6-sol", "effort": "high", '"$C_AUTHOR"
+    M_UX='"model": "gpt-5.6-sol", "effort": "xhigh", '"$C_AUTHOR"
+    M_SM='"model": "gpt-5.6-terra", "effort": "high", '"$C_AUTHOR"
+  else
+    M_ANALYST='"model": "gpt-5.6-terra", "effort": "medium", '"$C_AUTHOR"
+    M_UX='"model": "gpt-5.6-terra", "effort": "medium", '"$C_AUTHOR"
+    M_SM='"model": "gpt-5.6-terra", "effort": "medium", '"$C_AUTHOR"
+  fi
 else
   M_ARCH=''; M_DEV=''; M_PM=''; M_ANALYST=''; M_UX=''; M_SM=''
 fi
@@ -137,7 +179,7 @@ fi
 # from Dev, at xhigh — the UX spec is built from). Balanced keeps UX on the
 # cheaper authoring engine. Overridden below only when Dev isn't already grok.
 UX_ENGINE="$DEV_ENGINE"
-if [ "$HAS_GROK" -eq 1 ] && [ "$DEV_ENGINE" != "grok" ] && [ "$PROFILE" = "max" ]; then
+if [ "$REQUESTED_ENGINE" = "auto" ] && [ "$HAS_GROK" -eq 1 ] && [ "$DEV_ENGINE" != "grok" ] && [ "$PROFILE" = "max" ]; then
   UX_ENGINE="grok"
   M_UX='"model": "grok-4.6", "effort": "xhigh", '
 fi
@@ -152,6 +194,9 @@ AGY_REVIEW_FLAGS='"launch_flags": ["--sandbox", "--dangerously-skip-permissions"
 # profile (unlike agy's bare --sandbox). --always-approve is the native YOLO
 # flag; --dangerously-skip-permissions is accepted as a Claude-compat alias.
 GROK_REVIEW_FLAGS='"launch_flags": ["--sandbox", "read-only", "--always-approve"], "yolo": true'
+# Codex reviewer: never prompts, but remains in the read-only sandbox. This is
+# intentionally NOT Codex's dangerous bypass flag.
+CODEX_REVIEW_FLAGS='"launch_flags": ["--sandbox", "read-only", "--ask-for-approval", "never"]'
 review_block() {
   if [ "$REVIEW_ENGINE" = "agy" ] && [ -n "$REVIEW_MODEL" ]; then
     printf '{ "engine": "agy", "model": "%s", "effort": "%s", %s }' "$REVIEW_MODEL" "$REVIEW_EFFORT" "$AGY_REVIEW_FLAGS"
@@ -161,6 +206,10 @@ review_block() {
     printf '{ "engine": "grok", "model": "%s", "effort": "%s", %s }' "$REVIEW_MODEL" "$REVIEW_EFFORT" "$GROK_REVIEW_FLAGS"
   elif [ "$REVIEW_ENGINE" = "grok" ]; then
     printf '{ "engine": "grok", %s }' "$GROK_REVIEW_FLAGS"
+  elif [ "$REVIEW_ENGINE" = "codex" ] && [ -n "$REVIEW_MODEL" ]; then
+    printf '{ "engine": "codex", "model": "%s", "effort": "%s", %s }' "$REVIEW_MODEL" "$REVIEW_EFFORT" "$CODEX_REVIEW_FLAGS"
+  elif [ "$REVIEW_ENGINE" = "codex" ]; then
+    printf '{ "engine": "codex", %s }' "$CODEX_REVIEW_FLAGS"
   elif [ -n "$REVIEW_MODEL" ]; then
     printf '{ "engine": "%s", "model": "%s", "effort": "%s" }' "$REVIEW_ENGINE" "$REVIEW_MODEL" "$REVIEW_EFFORT"
   else
@@ -168,9 +217,12 @@ review_block() {
   fi
 }
 
+ORCH_EFFORT_FIELD=""
+[ -n "$ORCH_EFFORT" ] && ORCH_EFFORT_FIELD=" \"effort\": \"$ORCH_EFFORT\","
+
 cat > "$TARGET" <<EOF
 {
-  "orchestrator": { "engine": "$ORCH_ENGINE", "model": "$ORCH_MODEL",${ORCH_EFFORT:+ \"effort\": \"$ORCH_EFFORT\",} "switch_model_in_session": true },
+  "orchestrator": { "engine": "$ORCH_ENGINE", "model": "$ORCH_MODEL",${ORCH_EFFORT_FIELD} "switch_model_in_session": true },
   "roles": {
     "analyst":   { "engine": "$DEV_ENGINE", ${M_ANALYST}"persona_skill": "bmad-agent-analyst" },
     "pm":        { "engine": "$DEV_ENGINE", ${M_PM}"persona_skill": "bmad-agent-pm" },
@@ -196,12 +248,23 @@ cat > "$TARGET" <<EOF
 }
 EOF
 
-echo "Wrote $TARGET (profile: $PROFILE):"
+echo "Wrote $TARGET (profile: $PROFILE, engine: $REQUESTED_ENGINE):"
 cat "$TARGET"
 echo
-echo "Review/edit it, then continue /bmad-run."
+if [ "$ORCH_ENGINE" = "codex" ]; then
+  echo 'Review/edit it, then continue $bmad-run.'
+else
+  echo "Review/edit it, then continue /bmad-run."
+fi
 echo
-if [ "$DEV_ENGINE" = "grok" ]; then
+if [ "$DEV_ENGINE" = "codex" ]; then
+  if [ "$PROFILE" = "balanced" ]; then
+    echo "Profile 'balanced': gpt-5.6-sol on pm/architect/dev, gpt-5.6-terra on analyst/ux/scrummaster."
+    echo "For gpt-5.6-sol on every authoring role: remove $TARGET and rerun with --max --engine codex"
+  else
+    echo "Profile 'max': gpt-5.6-sol on all primary authoring roles; gpt-5.6-terra/high on scrummaster."
+  fi
+elif [ "$DEV_ENGINE" = "grok" ]; then
   if [ "$PROFILE" = "balanced" ]; then
     echo "Profile 'balanced': grok-4.6 on pm/architect/dev/scrummaster, grok-4.5 on analyst/ux."
     echo "For grok-4.6 on every authoring role: rm $TARGET && init_team.sh --max"
@@ -221,11 +284,15 @@ else
   echo "For the cheaper mix: rm $TARGET && init_team.sh --balanced"
 fi
 echo
-echo "Model + effort are applied as LAUNCH FLAGS (--model/--effort), so pinned IDs"
-echo "work. Effort: claude low|medium|high|xhigh|max, grok low|medium|high|xhigh,"
-echo "agy low|medium|high."
+echo "Model + effort are applied as launch configuration, so pinned IDs work."
+echo "Effort: claude low|medium|high|xhigh|max, grok low|medium|high|xhigh,"
+echo "agy low|medium|high, codex low|medium|high|xhigh|max|ultra."
 echo "Raise a role's depth by bumping its 'effort' (e.g. dev -> xhigh); use the"
 echo "'[1m]' suffix (claude-opus-5[1m]) for the 1M-context variant."
-echo "Autonomy defaults to 'supervised'. Run /bmad-run auto for an unattended run"
+if [ "$ORCH_ENGINE" = "codex" ]; then
+  echo 'Autonomy defaults to supervised. Run $bmad-run auto for an unattended run'
+else
+  echo "Autonomy defaults to 'supervised'. Run /bmad-run auto for an unattended run"
+fi
 echo "(orchestrator self-approves PRD/architecture/UX gates; pauses ONLY for"
 echo "cloud/infra, publish/push, secrets/spend, and destructive-fs ops)."

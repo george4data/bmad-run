@@ -11,6 +11,7 @@
 #   - claude model looks like a known alias or a well-formed pinned ID
 #   - agy model is present in `agy models` (authoritative, queried live)
 #   - grok model is present in `grok models` (authoritative, queried live)
+#   - codex model + effort are present in `codex debug models --bundled`
 # Warn-only: never blocks the run. Exits 0 unless team.json is unreadable.
 set -uo pipefail
 
@@ -37,6 +38,22 @@ GROK_MODELS=""
 if command -v grok >/dev/null 2>&1; then
   GROK_MODELS="$(grok models 2>/dev/null | grep -oE 'grok-[A-Za-z0-9._-]+' | sort -u || true)"
 fi
+
+# Codex ships a machine-readable bundled model catalog, including the effort
+# levels supported by each model. Keep TSV rows: model<TAB>effort,effort,...
+CODEX_MODEL_ROWS=""
+if command -v codex >/dev/null 2>&1; then
+  CODEX_MODEL_ROWS="$(codex debug models --bundled 2>/dev/null | python3 -c '
+import json, sys
+try:
+    for model in json.load(sys.stdin).get("models", []):
+        efforts = ",".join(x.get("effort", "") for x in model.get("supported_reasoning_levels", []))
+        print(model.get("slug", "") + "\t" + efforts)
+except Exception:
+    pass
+' || true)"
+fi
+CODEX_MODELS="$(printf '%s\n' "$CODEX_MODEL_ROWS" | cut -f1)"
 
 # roles + orchestrator as "name<TAB>engine<TAB>model<TAB>effort" lines
 rows() {
@@ -92,6 +109,21 @@ while IFS=$'\t' read -r ROLE ENGINE MODEL EFFORT; do
                ISSUES=$((ISSUES+1)) ;;
           esac
         fi ;;
+      codex)
+        if [ -n "$CODEX_MODELS" ] && ! printf '%s\n' "$CODEX_MODELS" | grep -qx -- "$MODEL"; then
+          case "$MODEL" in
+            gpt-*|o[0-9]*) warn "$ROLE: '$MODEL' isn't in Codex's bundled catalog — fine if it is account-specific/newer, but verify with: codex debug models --bundled" ;;
+            *) warn "$ROLE: '$MODEL' doesn't look like a Codex model ID (expected e.g. gpt-5.6-sol or gpt-5.6-terra)"
+               ISSUES=$((ISSUES+1)) ;;
+          esac
+        elif [ -n "$EFFORT" ] && [ -n "$CODEX_MODEL_ROWS" ]; then
+          SUPPORTED="$(printf '%s\n' "$CODEX_MODEL_ROWS" | awk -F '\t' -v m="$MODEL" '$1 == m { print $2; exit }')"
+          if [ -n "$SUPPORTED" ] && ! printf '%s' "$SUPPORTED" | tr ',' '\n' | grep -qx -- "$EFFORT"; then
+            warn "$ROLE: Codex model '$MODEL' does not support effort '$EFFORT' (supported: $SUPPORTED)"
+            ISSUES=$((ISSUES+1))
+          fi
+        fi ;;
+      *) warn "$ROLE: unknown engine '$ENGINE' (claude|agy|grok|codex)"; ISSUES=$((ISSUES+1)) ;;
     esac
   fi
 done < <(rows)

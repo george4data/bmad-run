@@ -1,10 +1,10 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": ".bmad/team.json",
-  "description": "Maps BMAD roles to a CLI engine + model + reasoning effort. Read by /bmad-run at startup. 'model' and 'effort' are applied as LAUNCH FLAGS (--model/--effort) when the role's CLI is started, so any value that CLI accepts is valid — including pinned IDs, which the /model slash command does not reliably accept.",
+  "description": "Maps BMAD roles to a CLI engine + model + reasoning effort. Read by bmad-run at startup. 'model' and 'effort' are applied as launch configuration when the role's CLI starts: --model/--effort for Claude, Grok, and Agy; --model plus -c model_reasoning_effort for Codex.",
   "_model_reference": {
-    "note": "Not validated by the schema — informational. Set whatever the target CLI accepts. Verify a claude model with `claude -p hi --model <id>`; list agy's with `agy models`; list grok's with `grok models`.",
-    "how_applied": "scripts/model_flags.sh turns (engine, model, effort) into launch flags: `claude --model 'claude-opus-5' --effort xhigh` or `grok --model 'grok-4.6' --effort xhigh`. Launching (not /model) is what makes pinned IDs and effort work at spawn time. To change either mid-run, send `/model <x>` and `/effort <level>` into the live session.",
+    "note": "Not validated by the schema — informational. Set whatever the target CLI accepts. Verify a claude model with `claude -p hi --model <id>`; list agy's with `agy models`; list grok's with `grok models`; list Codex's bundled catalog with `codex debug models --bundled`.",
+    "how_applied": "scripts/model_flags.sh turns (engine, model, effort) into launch configuration: `claude --model 'claude-opus-5' --effort xhigh`, `grok --model 'grok-4.6' --effort xhigh`, or `codex --model 'gpt-5.6-sol' -c 'model_reasoning_effort=\"xhigh\"'`. To change either mid-run, use `/model` plus `/effort` (Claude/Grok/Agy) or `/reasoning` (Codex).",
     "claude_models": {
       "claude-opus-5": "most capable; 1M context, adaptive thinking — architect/dev",
       "claude-fable-5": "most capable for the hardest, longest-running tasks",
@@ -41,9 +41,18 @@
       "effort_note": "max is not a grok effort; model_flags.sh clamps it to xhigh. grok also accepts --reasoning-effort as an alias of --effort.",
       "yolo": "Native skip-permissions flag is --always-approve (alias --yolo). --dangerously-skip-permissions is accepted as a Claude-compat alias. --sandbox requires a profile (workspace|read-only|strict); do not pass a bare --sandbox."
     },
+    "codex_models": {
+      "list_command": "codex debug models --bundled",
+      "current": ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"],
+      "note": "gpt-5.6-sol is the frontier coding model; gpt-5.6-terra is the balanced authoring model; gpt-5.6-luna is the fast routing model. The live bundled catalog is authoritative.",
+      "effort_values": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "effort_note": "Codex uses the config key model_reasoning_effort, which model_flags.sh passes with -c. Supported levels are model-specific and check_models.sh validates them against the bundled catalog.",
+      "skills": "Codex discovers repository skills under .agents/skills and explicitly invokes them as $skill-name. Preflight links missing BMAD skills from provider skill trees without replacing Codex-native entries.",
+      "permissions": "Author roles use --sandbox workspace-write --ask-for-approval on-request. The default reviewer uses --sandbox read-only --ask-for-approval never; never use Codex's dangerous bypass flag."
+    },
     "aliases_vs_pinned": "Aliases (opus/sonnet/haiku) always track the latest but can silently change which version you get. Pinned IDs (claude-opus-5 etc.) are reproducible. Prefer pinned IDs for runs you want to compare.",
     "omit_model": "Omit 'model'/'effort' for a role to use that CLI's defaults (no flag is passed).",
-    "profiles": "scripts/init_team.sh scaffolds two: BALANCED (default — Sonnet on analyst/ux/scrummaster, Opus on pm/architect/dev) and MAX (`init_team.sh --max` — Opus on every authoring role). The 'examples' block below is the MAX profile verbatim. Both keep the orchestrator on Haiku and neither makes the scrummaster cheap: it runs bmad-create-story, which writes the context Dev implements from."
+    "profiles": "scripts/init_team.sh scaffolds BALANCED and MAX profiles while preserving the existing automatic Claude/Grok/Agy preference order. Pass --engine codex to use Sol/Terra/Luna defaults explicitly. The ScrumMaster stays on a capable authoring model because it writes story context for Dev."
   },
   "type": "object",
   "required": ["orchestrator", "roles"],
@@ -53,10 +62,10 @@
       "description": "The cheap routing loop. Should match whatever launched /bmad-run.",
       "required": ["engine", "model"],
       "properties": {
-        "engine": { "enum": ["claude", "agy", "grok"] },
-        "model": { "type": "string", "description": "Cheap is best here — the orchestrator only routes (e.g. claude-haiku-4-5, grok-4.5, or gemini-3.6-flash-low for agy). See _model_reference." },
-        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort for the orchestrator loop. Keep it low — routing is not a reasoning task. agy caps at 'high'." },
-        "switch_model_in_session": { "type": "boolean", "default": true, "description": "The orchestrator is ALREADY running when /bmad-run starts, so it can't be relaunched with flags: it switches itself with the in-session `/model <x>` and `/effort <level>` slash commands. Roles, which are spawned fresh, use launch flags instead." }
+        "engine": { "enum": ["claude", "agy", "grok", "codex"] },
+        "model": { "type": "string", "description": "Cheap is best here — the orchestrator only routes (e.g. claude-haiku-4-5, grok-4.5, gemini-3.6-flash-low, or gpt-5.6-luna). See _model_reference." },
+        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "ultra"], "description": "Reasoning effort for the orchestrator loop. Keep it low — routing is not a reasoning task. agy caps at high; Codex model support is catalog-specific." },
+        "switch_model_in_session": { "type": "boolean", "default": true, "description": "The orchestrator is already running when bmad-run starts, so it switches itself in session. Use /model + /effort for Claude/Grok/Agy; use /model + /reasoning for Codex." }
       }
     },
     "roles": {
@@ -116,11 +125,11 @@
       "type": "object",
       "required": ["engine"],
       "properties": {
-        "engine": { "enum": ["claude", "agy", "grok"] },
-        "model": { "type": "string", "description": "Model ID or alias, passed as `--model` when the role's CLI is launched. Pinned IDs work here (claude-opus-5, 'claude-opus-5[1m]', gemini-3.6-flash-high, grok-4.6) as do claude aliases (opus/sonnet/haiku). Omit for the CLI default. See _model_reference." },
-        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Reasoning effort, passed as `--effort` at launch. claude: low|medium|high|xhigh|max. grok: low|medium|high|xhigh (max clamps to xhigh). agy: low|medium|high (xhigh/max clamp to high, with a warning). Effort is the main per-role quality knob — e.g. architect 'xhigh', dev 'high'. Omit to let the model decide; an effort the model doesn't support is ignored, not an error." },
+        "engine": { "enum": ["claude", "agy", "grok", "codex"] },
+        "model": { "type": "string", "description": "Model ID or alias, passed as --model when the role's CLI launches. Examples: claude-opus-5, claude-opus-5[1m], gemini-3.6-flash-high, grok-4.6, gpt-5.6-sol. Omit for the CLI default." },
+        "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "ultra"], "description": "Reasoning effort. Claude/Grok/Agy receive --effort; Codex receives -c model_reasoning_effort. claude: low..max; grok: low..xhigh; agy: low..high; codex: model-specific low..ultra. Omit to let the model decide." },
         "picker_index": { "type": "integer", "minimum": 1, "deprecated": true, "description": "DEPRECATED — agy now has a real `--model` flag, so set 'model' (+ 'effort') instead. Honored only as a legacy fallback when an agy role has picker_index but NO model: 1-based position in agy's `/model` picker (top = 1)." },
-        "launch_flags": { "type": "array", "items": { "type": "string" }, "description": "Extra CLI flags appended after --model/--effort, e.g. agy [\"--sandbox\", \"--dangerously-skip-permissions\"] or grok [\"--sandbox\", \"read-only\", \"--always-approve\"]. Do NOT put --model/--effort here; use the dedicated fields so validation and warnings work." },
+        "launch_flags": { "type": "array", "items": { "type": "string" }, "description": "Extra CLI flags appended after model/effort configuration, e.g. Codex [\"--sandbox\", \"workspace-write\", \"--ask-for-approval\", \"on-request\"]. Do not put model/effort here; use the dedicated fields." },
         "yolo": { "type": "boolean", "default": false, "description": "If true, role runs with skip-permissions. Orchestrator warns the human once." },
         "persona_skill": { "type": "string", "description": "BMAD persona to load, e.g. bmad-agent-pm" }
       }

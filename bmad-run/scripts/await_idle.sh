@@ -11,9 +11,9 @@
 #     so the stream is never silent and deadline checks always run.
 #     Routing: events carry session_id (surface_id is null); the session for a
 #     surface comes from ~/.cmuxterm/claude-hook-sessions.json (surfaceId field).
-#   POLLING (agy, grok, + any session not registered by the wrapper): screen-marker
-#     heuristics, as before. grok is not in cmux's Claude-wrapper matrix, so it
-#     always falls through to polling unless a future wrapper registers it.
+#   POLLING (agy, grok, codex, + any Claude session not registered by the
+#     wrapper): screen-marker heuristics. These engines are not in cmux's
+#     Claude-wrapper matrix, so they always use polling.
 #
 # Exit codes:
 #   0  idle        — turn complete, safe to read the reply (R4)
@@ -109,7 +109,7 @@ await_via_events() {
 }
 
 # ==============================================================================
-# POLLING PATH (agy, or claude sessions the wrapper didn't register)
+# POLLING PATH (agy/grok/codex, or Claude sessions the wrapper didn't register)
 # ==============================================================================
 needs_input() {
   case "$1" in
@@ -117,7 +117,9 @@ needs_input() {
     |*"Allow access"*|*"Allow this"*|*"allow this tool"*|*"Tab to amend"* \
     |*"Would you like"*|*"Do you trust"*|*"❯ 1. Yes"*|*"❯ 1."* \
     |*"Allow once"*|*"Always allow"*|*"Reject once"* \
-    |*"Trust this folder"*|*"Trust this project"*) return 0 ;;
+    |*"Trust this folder"*|*"Trust this project"* \
+    |*"Yes, proceed"*|*"Do you want to run this command"* \
+    |*"Press enter to confirm"*) return 0 ;;
   esac
   return 1
 }
@@ -133,6 +135,9 @@ is_idle() {
               *"Waiting for response"*|*"Esc:cancel"*|*"esc to interrupt"*|*"esc to stop"*) return 1 ;;
             esac ;;
     agy)    case "$screen" in *"esc to cancel"*|*"Cancel"*) return 1 ;; esac ;;
+    codex)  case "$screen" in
+              *"esc to interrupt"*|*"Working"*|*"Thinking"*|*"Running"*|*"Compacting"*) return 1 ;;
+            esac ;;
   esac
   case "$screen" in
     *"esc to interrupt"*|*"Waiting for response"*|*"Thinking"*|*"Working"* \
@@ -142,6 +147,9 @@ is_idle() {
     *"? for shortcuts"*|*"waiting for input"*|*"Press up"*|*"Type a message"* \
     |*"╰"*"╯"*) return 0 ;;
   esac
+  if [ "$ENGINE" = "codex" ]; then
+    case "$screen" in *"›"*) return 0 ;; esac
+  fi
   return 1
 }
 # Bare shell prompt = the agent process is GONE (crash/exit), not idle.
@@ -168,7 +176,9 @@ await_via_polling() {
 }
 
 # --- dispatch -----------------------------------------------------------------
-if [ "$ENGINE" != "agy" ] && [ -n "$SURFACE_UUID" ]; then
+# Only Claude participates in cmux's Claude-wrapper event stream. An empty
+# engine preserves the historical auto-detect behavior for older callers.
+if { [ -z "$ENGINE" ] || [ "$ENGINE" = "claude" ]; } && [ -n "$SURFACE_UUID" ]; then
   INFO="$(session_for_surface)" || true
   if [ -n "${INFO:-}" ]; then
     set -- $INFO
