@@ -231,7 +231,7 @@ fire-and-forget nudges ("continue", "1") where no reply needs parsing.
 
 ---
 
-## R3. Turn-completion detection — Claude events + polling (Codex/Grok/Agy)
+## R3. Turn-completion detection — events (Claude/Codex) + polling (Grok/Agy)
 
 **Claude roles need NO hook setup** — the cmux Claude wrapper (Claude Code
 integration, on by default) fires `agent.hook.Stop` / `agent.hook.PermissionRequest`
@@ -240,9 +240,22 @@ session in `~/.cmuxterm/claude-hook-sessions.json` (session → surfaceId,
 workspaceId, lifecycle running/idle/needsInput). Verified facts the implementation
 relies on:
 
-- Events carry `session_id` but `surface_id` is null → resolve surface→session
-  via the sessions file. Store each role's **surface UUID** in run-state (the
-  sessions file keys by UUID, not `surface:N` refs).
+- Events carry **both** `session_id` and `surface_id` (re-verified 2026-09-11;
+  an earlier note here claimed `surface_id` is null, which was stale and forced
+  a detour through the sessions file — a detour codex can never satisfy, since
+  that registry is Claude-only). Match `surface_id` first, fall back to
+  `session_id`. Still store each role's **surface UUID** in run-state: events and
+  the sessions file both key by UUID, not `surface:N` refs.
+- A hook fires **twice** per event — `"phase":"received"` then
+  `"phase":"completed"`. Match only the first, or a stale completed-frame from
+  the previous turn will report the current turn done.
+- **Never resolve a `surface:N` ref with `cmux list-pane-surfaces`** — it is
+  *pane*-scoped and returns only the caller's own pane, so it cannot see a
+  sibling agent pane (1 line against a 4-agent workspace). Use
+  `cmux tree --id-format both`, and match the ref on a **word boundary** or
+  `surface:1` will swallow `surface:13`. An empty UUID here silently disables the
+  events path for every sibling pane — this was the bug behind bmad-run
+  appearing to poll despite the event stream working.
 - The events stream redacts `tool_input`; the FULL `toolInputJSON` for a
   permission request is in `~/.cmuxterm/workstream.jsonl` (match by session /
   requestId). Classify §5 decisions from that, not from screen text.
@@ -253,12 +266,32 @@ relies on:
 - Heartbeat frames (~15s) keep the stream non-silent so deadline checks always
   run; heartbeats do NOT count toward `--limit`.
 - Caveat: a session resumed by cmux after an app relaunch may come back WITHOUT
-  hook wiring (bare `claude --resume`). `await_idle.sh` auto-falls back to
-  polling when no session is registered for the surface; preflight warns.
+  hook wiring (bare `claude --resume`). It still emits events keyed by
+  `surface_id`, and `await_idle.sh` additionally samples the screen on every
+  heartbeat, so an unregistered session resolves rather than hanging to its
+  deadline. Screen evidence may only ever conclude idle / needs_input there; a
+  **crashed** verdict stays with `agent.hook.SessionEnd`, which cannot be
+  misread.
+- `await_idle.sh` does one cheap `read-screen` before subscribing: if the pane is
+  already settled at call time there is no event still coming, and waiting for
+  the first ~15s heartbeat to notice is pure latency.
+- Idle markers drift with the TUI. Current Claude Code renders its idle status
+  bar as `⏵⏵ auto mode on (shift+tab to cycle) · ← for agents`; none of the older
+  markers (`? for shortcuts`, `Type a message`, `╰…╯`) appear, so an idle Claude
+  pane went unrecognised on **both** paths until 2026-09-11.
+  `shift+tab to cycle` is the stable one — it shows in every permission mode.
+- A bare shell prompt means the agent process is GONE, but judge it on the
+  **last non-empty line only**, and only when no TUI chrome is on screen.
+  Matching `"$ "` / `"% "` anywhere in a 14-line capture reports healthy panes as
+  `crashed (shell prompt)` the moment ordinary output contains a percentage.
 
-**Codex, agy, and grok roles have no cmux Claude-wrapper/Feed integration** —
-they always use the polling path: screen-marker
-heuristics in `await_idle.sh`, 2s interval, 2 consecutive idle reads. grok
+**Codex emits `agent.hook.*` events too** (verified 2026-09-11: `source: codex`
+with `surface_id` set, while the Claude-only sessions registry knows nothing
+about it), so codex roles now take the **events path**, matched by surface.
+
+**agy and grok emit no hook events today** — they use the polling path:
+screen-marker heuristics in `await_idle.sh`, 2s interval, 2 consecutive idle
+reads. (`cmux hooks grok install` exists if that changes.) grok
 still loads `.claude/settings.local.json` permissions + PreToolUse hooks, and
 scans `.claude/skills/` for BMAD personas. Codex discovers skills under
 `.agents/skills/` and loads project policy from `.codex/hooks.json`. Preflight
@@ -451,7 +484,7 @@ All agents are panes in the ONE project workspace, so teardown is per-pane:
 |---|---|
 | `await_idle` times out | notify human; do not assume completion |
 | `invalid_params: Surface is not a terminal` | usually a missing context, NOT a real non-terminal: re-issue with `--workspace <ws> --surface <ref>` (R1c). Only if it persists with correct workspace was the surface launched via `--command`/`--layout` (rebuild it as a plain terminal + `send` the engine) |
-| surface ref invalid after resume | re-resolve via `cmux list-pane-surfaces --workspace <ws>`; update run-state |
+| surface ref invalid after resume | re-resolve via `cmux tree --workspace <ws> --id-format both` (NOT `list-pane-surfaces` — that only sees the caller's own pane); update run-state |
 | agent crashed (shell prompt instead of TUI) | respawn via R1, replay last prompt, note in log |
 | permission prompt unparseable | surface verbatim to human, block |
 | event stream drops | `--reconnect` + `--cursor-file`; polling fallback covers gap |

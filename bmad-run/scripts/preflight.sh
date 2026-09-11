@@ -60,7 +60,8 @@ fi
 # codex (required if any role uses it)
 if command -v codex >/dev/null 2>&1; then
   ok "codex (OpenAI Codex CLI) found: $(codex --version 2>/dev/null | head -n1)"
-  warn "codex has NO cmux Claude-wrapper/Feed integration: Codex roles use screen-polling. Project PermissionRequest hooks still auto-approve safe orchestration commands."
+  ok "codex emits cmux agent.hook.* events carrying surface_id: Codex roles get event-driven turn detection, same as Claude."
+  warn "codex has no cmux Feed integration, so the orchestrator answers its TUI permission prompts itself (no human Feed card). Project PermissionRequest hooks still auto-approve safe orchestration commands."
   if codex login status 2>/dev/null | grep -qi 'logged in'; then
     ok "codex is authenticated"
   else

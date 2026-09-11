@@ -320,12 +320,18 @@ Core verbs you will use constantly:
   Long prompts: write to a temp file and tell the agent to read it (avoids
   paste/escaping issues) — recipe `send_long_prompt`.
 - **Detect turn complete — ALWAYS via `await_idle.sh` (never hand-rolled):**
-  1. Claude roles: detection is event-driven (the cmux Claude wrapper fires
-     `agent.hook.Stop`/`PermissionRequest` instantly; no setup needed). The
-     script resolves the surface's session itself — just pass the surface UUID.
-  2. codex / grok / agy roles / unregistered Claude sessions: the script uses
-     screen polling. Never read output until the script confirms idle — reading
-     mid-turn gives you half-written garbage.
+  1. Claude AND codex roles: detection is event-driven (`agent.hook.Stop` /
+     `PermissionRequest` fire instantly and carry `surface_id`; no setup needed).
+     Pass the surface UUID, or a `surface:N` ref — the script resolves refs via
+     `cmux tree`. Permission prompts arrive as STRUCTURED events carrying
+     `tool_name`, which is what §5 should classify from.
+  2. grok / agy roles: screen polling — they emit no hook events yet
+     (`cmux hooks grok install` exists if that changes). The events path also
+     samples the screen each heartbeat, so an unregistered or already-settled
+     session resolves instead of hanging to its deadline.
+
+  Never read output until the script confirms idle — reading mid-turn gives you
+  half-written garbage.
 - **Read the answer:**
   `cmux read-screen --surface <ref> --scrollback --lines <n>` and parse.
 - **Answer a sub-agent's permission/confirmation prompt (you do this, not YOLO):**

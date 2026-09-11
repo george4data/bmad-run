@@ -4,16 +4,20 @@
 # answer, OR times out.
 #
 # Two detection paths:
-#   EVENTS (claude, preferred — verified 2026-06-09): the cmux Claude wrapper
-#     fires agent.hook.* events the instant state changes. We stream
-#     `cmux events` filtered to Stop/PermissionRequest/SessionEnd and match our
-#     session. Latency: ~instant (vs 2s polls). Heartbeats arrive every ~15s,
-#     so the stream is never silent and deadline checks always run.
-#     Routing: events carry session_id (surface_id is null); the session for a
-#     surface comes from ~/.cmuxterm/claude-hook-sessions.json (surfaceId field).
-#   POLLING (agy, grok, codex, + any Claude session not registered by the
-#     wrapper): screen-marker heuristics. These engines are not in cmux's
-#     Claude-wrapper matrix, so they always use polling.
+#   EVENTS (claude + codex, preferred): the agent fires agent.hook.* events the
+#     instant state changes. We stream `cmux events` filtered to
+#     Stop/PermissionRequest/SessionEnd. Latency: ~instant (vs 2s polls).
+#     Heartbeats arrive every ~15s, so the stream is never silent and deadline
+#     checks always run.
+#     Routing: events DO carry surface_id (re-verified 2026-09-11 — an earlier
+#     note here claiming it is null was stale, and routing through the
+#     Claude-only session registry in ~/.cmuxterm/claude-hook-sessions.json was
+#     an unnecessary second failure point). We match surface_id first and fall
+#     back to session_id. Each heartbeat also samples the screen, so a turn that
+#     ended before we attached, or an engine that turns out not to emit, still
+#     resolves instead of hanging to the deadline.
+#   POLLING (agy, grok): screen-marker heuristics at 2s. These emit no hook
+#     events today. `cmux hooks grok install` exists if that changes.
 #
 # Exit codes:
 #   0  idle        — turn complete, safe to read the reply (R4)
@@ -38,11 +42,20 @@ DEADLINE=$(( START + TIMEOUT ))
 SESSIONS_FILE="$HOME/.cmuxterm/claude-hook-sessions.json"
 
 # --- resolve surface arg to a UUID (events/sessions are keyed by UUID) --------
+# `cmux list-pane-surfaces` lists only the CALLER'S OWN pane, so it can never see
+# a sibling agent pane — it returned 1 line here while the workspace held 4 agents
+# (verified 2026-09-11). That silently produced an empty UUID, which skipped the
+# events path and dropped every sibling surface into polling. `cmux tree` is
+# workspace-wide and is the correct source. Match the ref with a word boundary so
+# `surface:1` cannot swallow `surface:13`.
 SURFACE_UUID=""
 case "$SURFACE" in
   *-*-*-*-*) SURFACE_UUID="$SURFACE" ;;        # already a UUID
-  *) SURFACE_UUID="$(cmux list-pane-surfaces $WSARG --id-format both 2>/dev/null \
-       | grep -i "$SURFACE" | grep -oiE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n1 || true)" ;;
+  *) SURFACE_UUID="$(cmux tree $WSARG --id-format both 2>/dev/null \
+       | grep -wE "$SURFACE" | grep -oiE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n1 || true)"
+     # Fall back to the old pane-scoped lookup (covers the caller's own surface).
+     [ -n "$SURFACE_UUID" ] || SURFACE_UUID="$(cmux list-pane-surfaces $WSARG --id-format both 2>/dev/null \
+       | grep -wE "$SURFACE" | grep -oiE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n1 || true)" ;;
 esac
 
 # --- find the wrapped-claude session for this surface --------------------------
@@ -74,6 +87,15 @@ await_via_events() {
   # IMPORTANT: `cmux events` ignores EPIPE (verified) — a plain pipeline leaves
   # an orphaned listener per call. So we run it against a FIFO with its PID
   # captured and kill it on exit, whatever the verdict.
+  # Cheap pre-check: if the pane is ALREADY settled at call time there is no
+  # event still to come, and waiting for the first ~15s heartbeat to notice is
+  # pure latency. Costs one read-screen.
+  local pre
+  pre="$(cmux read-screen $WSARG --surface "$SURFACE" --lines 14 2>/dev/null || true)"
+  if [ -n "$pre" ]; then
+    needs_input "$pre" && { echo "needs_input"; exit 3; }
+    is_idle "$pre" && { echo "idle"; exit 0; }
+  fi
   local fifo evpid
   fifo="$(mktemp -u "${TMPDIR:-/tmp}/bmad-await.XXXXXX")"
   mkfifo "$fifo" || { echo "mkfifo failed" >&2; return 2; }
@@ -95,9 +117,29 @@ await_via_events() {
           [ "$lc" = "needsInput" ] && { echo "needs_input"; exit 3; }
         fi
       fi
+      # Second belt: read the screen too. An engine can emit hook events without
+      # being in the Claude-only registry (codex does — verified 2026-09-11), and
+      # a turn that ended before we attached leaves no event to catch. Screen
+      # evidence is only ever allowed to conclude idle/needs_input here; a crash
+      # verdict stays with SessionEnd, which cannot be misread.
+      local hb_screen
+      hb_screen="$(cmux read-screen $WSARG --surface "$SURFACE" --lines 14 2>/dev/null || true)"
+      if [ -n "$hb_screen" ]; then
+        needs_input "$hb_screen" && { echo "needs_input"; exit 3; }
+        is_idle "$hb_screen" && { echo "idle"; exit 0; }
+      fi
       continue
     fi
-    [[ "$line" == *"$sess"* ]] || continue
+    # Route by surface_id FIRST (events carry it — verified 2026-09-11), falling
+    # back to the session id. Either identifies this pane; requiring the session
+    # alone made the path depend on the Claude-only registry.
+    matched=1
+    [ -n "$SURFACE_UUID" ] && [[ "$line" == *"$SURFACE_UUID"* ]] && matched=0
+    [ -n "$sess" ] && [[ "$line" == *"$sess"* ]] && matched=0
+    [ "$matched" -eq 0 ] || continue
+    # A hook fires twice: phase "received" then "completed". Ignore the tail so a
+    # stale completed-frame for the PREVIOUS turn cannot report this one done.
+    [[ "$line" == *'"phase":"completed"'* ]] && continue
     case "$line" in
       *'"name":"agent.hook.Stop"'*)              echo "idle"; exit 0 ;;
       *'"name":"agent.hook.PermissionRequest"'*) echo "needs_input"; exit 3 ;;
@@ -143,8 +185,18 @@ is_idle() {
     *"esc to interrupt"*|*"Waiting for response"*|*"Thinking"*|*"Working"* \
     |*"Running"*|*"Generating"*|*"Compacting"*) return 1 ;;
   esac
+  # Idle markers. The busy checks above have already returned, so anything that
+  # reliably identifies the composer/status bar means "turn over".
+  # NOTE: current Claude Code renders its idle status bar as
+  #   ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents
+  # which matched NONE of the historical markers below, so an idle Claude pane
+  # was never recognised as idle and every wait ran to its deadline
+  # (verified 2026-09-11). "shift+tab to cycle" is present in every permission
+  # mode (auto / plan / accept-edits), so it is the stable one.
   case "$screen" in
-    *"? for shortcuts"*|*"waiting for input"*|*"Press up"*|*"Type a message"* \
+    *"shift+tab to cycle"*|*"auto mode on"*|*"plan mode on"*|*"accept edits on"* \
+    |*"Ask Codex to do anything"* \
+    |*"? for shortcuts"*|*"waiting for input"*|*"Press up"*|*"Type a message"* \
     |*"╰"*"╯"*) return 0 ;;
   esac
   if [ "$ENGINE" = "codex" ]; then
@@ -153,7 +205,25 @@ is_idle() {
   return 1
 }
 # Bare shell prompt = the agent process is GONE (crash/exit), not idle.
-is_shell() { case "$1" in *"\$ "*|*"% "*|*"# ") return 0 ;; esac; return 1; }
+# Must be judged on the LAST non-empty line only, and only when no TUI chrome is
+# present anywhere on screen. The old form matched "$ " / "% " ANYWHERE in the
+# 14-line capture, so ordinary agent output containing a percentage or a shell
+# snippet was reported as a crashed pane — the false "crashed (shell prompt)"
+# verdict seen repeatedly on healthy panes (2026-09-11).
+is_shell() {
+  local screen="$1" last
+  # Any TUI chrome at all means the agent is alive, whatever the last line says.
+  case "$screen" in
+    *"esc to interrupt"*|*"? for shortcuts"*|*"Type a message"*|*"auto mode on"* \
+    |*"for agents"*|*"Ask Codex"*|*"╰"*|*"╭"*|*"│"*) return 1 ;;
+  esac
+  last="$(printf '%s\n' "$screen" | sed -e 's/[[:space:]]*$//' -e '/^$/d' | tail -n1)"
+  [ -n "$last" ] || return 1
+  case "$last" in
+    *'$'|*'%'|*'#'|*'$ '|*'% '|*'# ') return 0 ;;
+  esac
+  return 1
+}
 
 await_via_polling() {
   local stable=0 screen
@@ -176,14 +246,18 @@ await_via_polling() {
 }
 
 # --- dispatch -----------------------------------------------------------------
-# Only Claude participates in cmux's Claude-wrapper event stream. An empty
-# engine preserves the historical auto-detect behavior for older callers.
-if { [ -z "$ENGINE" ] || [ "$ENGINE" = "claude" ]; } && [ -n "$SURFACE_UUID" ]; then
+# claude and codex both emit agent.hook.* carrying surface_id (verified
+# 2026-09-11: source="codex", surface_id set, while the Claude-only session
+# registry knows nothing about it). So the events path no longer requires a
+# registry hit — the surface UUID is enough, and the heartbeat screen-check makes
+# it self-healing if this particular session turns out not to emit.
+# grok and agy emit nothing today, so they keep the 2s polling path. If grok hooks
+# are installed later (`cmux hooks grok install`), add it to this list.
+if [ -n "$SURFACE_UUID" ] && { [ -z "$ENGINE" ] || [ "$ENGINE" = "claude" ] || [ "$ENGINE" = "codex" ]; }; then
   INFO="$(session_for_surface)" || true
-  if [ -n "${INFO:-}" ]; then
-    set -- $INFO
-    await_via_events "$1"
-    exit $?              # propagate the events-path verdict (pipeline subshell)
-  fi
+  SESS=""
+  [ -n "${INFO:-}" ] && { set -- $INFO; SESS="$1"; }
+  await_via_events "$SESS"
+  exit $?                # propagate the events-path verdict (pipeline subshell)
 fi
 await_via_polling
