@@ -332,6 +332,18 @@ Core verbs you will use constantly:
 
   Never read output until the script confirms idle — reading mid-turn gives you
   half-written garbage.
+- **Run that wait in the BACKGROUND — this is the default (recipe R3b).** A
+  foreground `await_idle.sh` burns your whole turn watching one pane, and the
+  moment your turn ends you stop listening entirely, so an agent can finish and
+  sit untouched until the human notices. Instead: `send_prompt.sh`, then launch
+  `await_idle.sh <surface> 3600 <engine>` as a **background** Bash command, then
+  immediately dispatch the next agent or end the turn. The harness re-invokes you
+  when the script exits, so the agent's own completion wakes you.
+  Arm one background wait **per in-flight agent** and record `role → surface` in
+  `run-state.json` under `in_flight` so you can route the wake-up; clear it when
+  you act. Re-arm after exit 3 (a permission answer does NOT end the turn) and
+  after exit 4 (respawn+replay). Foreground is for when nothing else can proceed.
+  **Keep every agent that can be working, working.**
 - **Read the answer:**
   `cmux read-screen --surface <ref> --scrollback --lines <n>` and parse.
 - **Answer a sub-agent's permission/confirmation prompt (you do this, not YOLO):**
@@ -418,9 +430,11 @@ Follow `references/bmad-phases.md` in order. For each phase:
    `cmux set-progress <0..1> --label "<phase>"`.
 2. Pick the responsible role's surface (spawn it if it doesn't exist yet; reuse
    if it does, to preserve context).
-3. Send the phase's BMAD skill/trigger as a prompt into that session.
-4. Detect turn-complete (hooks+polling), read the result, and confirm the
-   expected artifact file was written (check the filesystem yourself).
+3. Send the phase's BMAD skill/trigger as a prompt into that session, then arm a
+   **background** `await_idle.sh` for it (R3b) and move on — do not stand and
+   watch it.
+4. When the wake-up arrives, read the result and confirm the expected artifact
+   file was written (check the filesystem yourself, never trust "done").
 5. **If the phase is an approval gate (Section 6):** in `supervised` mode present
    the artifact and BLOCK until the human approves/requests changes; in `auto`
    mode approve on the human's behalf per §6's mode branch (open + notify, record
@@ -430,6 +444,20 @@ Follow `references/bmad-phases.md` in order. For each phase:
 6. Record phase completion in `.bmad/run-state.json`. In `auto`, also update
    `autonomy` live counters (review_cycles_total, last_heartbeat_at) and post the
    heartbeat if `heartbeat_every_minutes` has elapsed.
+
+**Keep the grid busy.** Phases are ordered, but the work inside and around them
+often is not. Before waiting on anything, ask what else could be running *now*:
+an Architect ruling and an adversarial review of the previous commit are
+independent; a ScrumMaster reconciling a spec and a Reviewer verifying an earlier
+one are independent; a story's review and the next story's spec are independent.
+Dispatch all of them, arm a background wait per agent (R3b), and act on whichever
+wakes you first. Serialising independent work is the single biggest source of
+wasted wall-clock in a run — on one observed story the Architect and Reviewer were
+repeatedly runnable together and were run one after the other instead.
+
+The ONLY things that must serialise: a gate's approval before the phase it gates;
+a spec reconciliation before the Dev implements against it; and anything whose
+input is another agent's not-yet-written output.
 
 Phase sequence (greenfield; brownfield skips to where artifacts pick up):
 
@@ -620,6 +648,24 @@ after each epic: scrummaster (or any agent) -> bmad-retrospective
 Agents in the DEV workspace still never read each other's panes — ScrumMaster→Dev
 and Dev→Reviewer handoffs go through you (relay pattern, manual R7). They just
 share a visible workspace so the human watches the whole cycle in one tab.
+
+**Run this loop with background waits (R3b), and overlap what is independent.**
+The loop reads as a chain but has real parallelism in it:
+
+- While the **Reviewer** reviews commit N, the **Architect** can be ruling on
+  anything the Dev routed up from it, and the **ScrumMaster** can be reconciling
+  the spec to an earlier ruling. Dispatch all three, arm a wait each, act on the
+  first to wake.
+- While the Reviewer reviews the last story, the ScrumMaster can be writing the
+  **next** story's spec.
+- A Dev running a long `-race` suite is not a reason for you to wait — it reports
+  when it has the result. Use that time for a ruling or the next spec.
+
+What must NOT overlap: a Dev implementing against a spec the ScrumMaster is still
+editing, and a review of a commit that is about to be superseded by a ruling
+already in flight. If a ruling lands that supersedes what the Dev is building,
+**interrupt it** rather than letting an expensive suite finish on dead code —
+have it commit what survives, say plainly what was not run, and re-dispatch.
 
 Review-cycle stop conditions: review returns only LOW/nitpicks, OR the cycle cap
 is hit (then escalate the remaining findings to the human), OR the human

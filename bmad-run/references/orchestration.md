@@ -336,6 +336,83 @@ done
 
 ---
 
+## R3b. Fan-out — NEVER block a whole turn watching one pane
+
+**This is the default dispatch pattern. A foreground `await_idle.sh` is the
+exception, not the rule.**
+
+A foreground wait consumes the orchestrator's entire turn to watch a *single*
+surface. Run a pipeline that way and the orchestrator sits idle for most of it,
+round-robin babysitting panes that could have been running together. Worse: the
+instant the orchestrator ends a turn, it stops listening entirely — `cmux events`
+keeps firing but nothing wakes it, so a sub-agent can finish and sit untouched
+until the human happens to look. (Measured on a real run: a ScrumMaster finished
+and the orchestrator did not act for ~6 minutes, purely because its turn had
+ended.)
+
+The host harness provides the missing push channel: a **background** Bash command
+keeps running across turns and **re-invokes the orchestrator when it exits**. So
+run the wait in the background and let the agent's own completion wake you.
+
+```bash
+# 1. Dispatch.
+bash <BR>/scripts/send_prompt.sh "$SURF" .bmad/prompts/<brief>.md
+
+# 2. Arm the wake-up — BACKGROUND, not foreground.
+#    (Bash tool: run_in_background: true)
+bash <BR>/scripts/await_idle.sh "$SURF" 3600 "$ENGINE"
+
+# 3. Do NOT wait. Dispatch the next agent, or end the turn.
+#    When the script exits, the harness re-invokes you with its exit status.
+```
+
+Arm one background wait per in-flight agent. Three agents working = three armed
+waits = you are woken by whichever finishes first, and can act on it while the
+other two keep running.
+
+**Route the wake-up.** A notification tells you a command finished, not which role
+it was. Keep the mapping in `run-state.json` as you arm each wait:
+
+```json
+"in_flight": {
+  "architect":   {"surface": "surface:16", "task": "R73 amendment", "armed_at": "..."},
+  "reviewer":    {"surface": "surface:15", "task": "review b3ea301", "armed_at": "..."}
+}
+```
+
+Clear the entry when you act on it. On resume, anything still in `in_flight` has a
+dead wait (the process died with the session) — re-arm it rather than assuming the
+agent is still running.
+
+**Handle every exit code, then re-arm.** The wait ends on *any* verdict, not just
+completion:
+
+| exit | meaning | orchestrator action |
+|---|---|---|
+| 0 | turn complete | `read_reply.sh`, act, dispatch the next step |
+| 3 | permission prompt | classify per §5, send the key, **re-arm a new background wait** — the agent is still mid-turn |
+| 4 | crashed | respawn, replay the prompt, re-arm |
+| 2 | timeout | check the screen; re-arm with a longer timeout, or escalate |
+
+Exit 3 is the one that bites: answering a prompt does **not** end the turn, so if
+you forget to re-arm you are blind again until the next human message.
+
+**Rules**
+- Use a **long** timeout (3600s). The point is to be woken by the agent, not by a
+  deadline; a short timeout just re-creates polling.
+- **One wait per surface.** Two armed waits on the same pane wake you twice for
+  one event and the second read may catch the *next* turn mid-flight.
+- This pattern sends a prompt then immediately starts waiting, which is exactly
+  the send→await race `await_idle.sh` guards with its two-read confirmation. Do
+  not remove that guard.
+- Foreground waits are still right when there is genuinely nothing else to do and
+  the result gates the very next action — a short confirmation, or the last agent
+  in a phase. Prefer background whenever another agent could be working.
+- Long test suites: prefer waiting on the **agent**, not the suite. The agent is
+  already monitoring its own run and will report when it has the result.
+
+---
+
 ## R4. read_reply — read what the agent produced
 
 ```bash
