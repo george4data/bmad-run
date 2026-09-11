@@ -89,12 +89,23 @@ await_via_events() {
   # captured and kill it on exit, whatever the verdict.
   # Cheap pre-check: if the pane is ALREADY settled at call time there is no
   # event still to come, and waiting for the first ~15s heartbeat to notice is
-  # pure latency. Costs one read-screen.
-  local pre
+  # pure latency.
+  #
+  # RACE: callers send a prompt and immediately await. The agent takes a beat to
+  # pick it up, so a single read can catch the PREVIOUS turn's idle screen and
+  # report the new turn already done. Require TWO idle reads a few seconds apart,
+  # which a just-started turn cannot satisfy. needs_input is exempt: a prompt on
+  # screen is unambiguous and cannot be left over from a turn we just ended.
+  local pre pre2
   pre="$(cmux read-screen $WSARG --surface "$SURFACE" --lines 14 2>/dev/null || true)"
   if [ -n "$pre" ]; then
     needs_input "$pre" && { echo "needs_input"; exit 3; }
-    is_idle "$pre" && { echo "idle"; exit 0; }
+    if is_idle "$pre"; then
+      sleep 4
+      pre2="$(cmux read-screen $WSARG --surface "$SURFACE" --lines 14 2>/dev/null || true)"
+      needs_input "$pre2" && { echo "needs_input"; exit 3; }
+      if [ -n "$pre2" ] && is_idle "$pre2"; then echo "idle"; exit 0; fi
+    fi
   fi
   local fifo evpid
   fifo="$(mktemp -u "${TMPDIR:-/tmp}/bmad-await.XXXXXX")"
@@ -195,10 +206,17 @@ is_idle() {
   # mode (auto / plan / accept-edits), so it is the stable one.
   case "$screen" in
     *"shift+tab to cycle"*|*"auto mode on"*|*"plan mode on"*|*"accept edits on"* \
-    |*"Ask Codex to do anything"* \
     |*"? for shortcuts"*|*"waiting for input"*|*"Press up"*|*"Type a message"* \
     |*"╰"*"╯"*) return 0 ;;
   esac
+  # codex: do NOT treat the composer placeholder "Ask Codex to do anything" as an
+  # idle marker — it is visible while working too. And the braille dots around it
+  # are an AMBIENT background animation present when idle as well, so they are not
+  # a busy signal either (both were tried on 2026-09-11 and both misreported).
+  # Codex's only reliable screen tells are the busy strings already checked above
+  # ("Working", "esc to interrupt", "Thinking", …). Codex is on the events path
+  # anyway; this branch is the fallback, and it stays deliberately conservative:
+  # an explicit engine hint is required before a bare prompt marker means idle.
   if [ "$ENGINE" = "codex" ]; then
     case "$screen" in *"›"*) return 0 ;; esac
   fi
