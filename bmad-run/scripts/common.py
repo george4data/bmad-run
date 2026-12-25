@@ -108,6 +108,10 @@ def idea_prompt(root, s, phase, role):
 
 def revision_note(u):
     lines = []
+    if u.get("pod"):
+        lines.append("You are the builder of the `%s` pod. Planned changes: %s. If the story needs "
+                     "another file, change as little of it as you can and say so."
+                     % (u["pod"], ", ".join("`%s`" % x for x in u.get("scope") or [])))
     if u.get("saved"):
         lines.append("An earlier attempt failed: %s. Its work is on branch `%s`. Read it for "
                      "lessons, but start from the current code." % (u.get("why"), u["saved"]))
@@ -126,6 +130,9 @@ def review_prompt(uid, u, again, lenses, extra=""):
                 "something? Accept a rejection when its reason holds. Raise a new finding only if "
                 "the revision caused it. Do not edit files or commit."
                 % (uid, u["findings"], answer, u["reviewed"]))
+    if u.get("scope"):
+        extra += "\n- Planned changes: %s. Report a change elsewhere only if it is unnecessary " \
+            "or can break another team's work." % ", ".join("`%s`" % x for x in u["scope"])
     return ("Review story %s: %s. You did not write it.\n"
             "- The change: %s in this folder.\n"
             "- What it must do: `%s`.\n%s\n%s\n"

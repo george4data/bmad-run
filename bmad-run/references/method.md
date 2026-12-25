@@ -12,10 +12,15 @@ exists goes straight to its gate.
 | `architecture` | architect, `bmad-architecture` | `architecture/*/ARCHITECTURE-SPINE.md` | yes |
 | `epics` | pm, `bmad-create-epics-and-stories` | `epics.md` | |
 | `sprint` | pm, `bmad-sprint-planning` | `sprint-status.yaml` | yes |
+| `priorities` | pm | one reply | |
+| `schedule` | architect | `schedule.json`, shown as `.bmad/schedule.md` | yes |
 | stories | dev, `bmad-build-auto`, then reviewer | `spec-<story>.md`, commits | per story, see below |
 
 - No user interface: `RUN skip ux`. An idea that needs no discussion:
   `RUN skip views` and `RUN skip direction`.
+- The schedule says what each story needs, which pod takes it and which stories
+  must not overlap. BMAD 6 records no such order. It is made once, for three or
+  more open stories; `RUN skip schedule` leaves it out and builds in BMAD's order.
 - At the `sprint` gate, the summary starts with the readiness verdict. On
   CONCERNS, show them to the user in supervised mode.
 - **Story lists from `bmad-spec`:** when `<output>/specs/*/stories.yaml` exists,

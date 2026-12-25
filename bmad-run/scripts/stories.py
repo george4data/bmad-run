@@ -9,6 +9,7 @@ import time
 
 import engines
 import runstate as rs
+import schedule
 import turns
 
 MAX_ATTEMPTS = 3
@@ -98,10 +99,20 @@ def _resting(s):
     return [e for e, at in s["spent"].items() if time.time() - at < QUOTA_REST]
 
 
+def _suffix(uid, u, parallel):
+    """Which pair of sessions takes a story: its pod's, its own, or the only one."""
+    return ":" + u["pod"] if u.get("pod") else ":" + uid if parallel else ""
+
+
+def _lanes(team, method):
+    # BMAD 6 records no dependencies, and nothing tests a merge yet.
+    return max(1, int(team.get("parallel", 1))) if method.INDEPENDENT else 1
+
+
 def _stronger(team, s, u):
     """A setup this story has not tried: another engine, or the same one deeper."""
     tried, rest = u.get("tried", []), _resting(s)
-    options = turns.candidates(team, "dev")
+    options = turns.candidates(team, "dev" + _suffix("", u, False))
     first = options[0]
     options = options[1:] + [dict(first, model="strong", effort="max")]
     for c in options:
@@ -143,18 +154,28 @@ def _gate(s, gid, artifact, why):
     return {"do": "gate", "gate": gid, "decided_by": who, "artifact": artifact, "why": why}
 
 
+def _phases(root, method, s):
+    yield from method.phases(root, s)
+    yield from schedule.phases(root, method, s)
+
+
 def _phase_steps(root, method, s, team):
     """Steps of the first unfinished planning phase; None when planning is over."""
-    for ph in method.phases(root, s):
+    for ph in _phases(root, method, s):
         p = s["phases"].get(ph["id"])
         artifact = method.find(root, ph.get("artifact"))
+        wrong = schedule.problems(root, method) if ph.get("check") and artifact and (
+            p is None or p["state"] == "finished") else []
+        if p is None and wrong:
+            artifact = None
         if p and p["state"] in ("approved", "skipped"):
             continue
         again = p is not None and p["state"] == "redo"
         if p is None and artifact:
             if not ph.get("gate"):
                 continue
-            return [_gate(s, ph["id"], artifact, "it already existed before this run")]
+            return [_gate(s, ph["id"], _to_read(root, method, s, ph, artifact),
+                          "it already existed before this run")]
         if p is None or again:
             if ph.get("needs") and not os.path.exists(os.path.join(root, ph["needs"])):
                 return [{"do": "ask-human", "why": ph["ask"], "write_to": ph["needs"]}]
@@ -171,24 +192,41 @@ def _phase_steps(root, method, s, team):
         if ph.get("artifact") and not artifact:
             return [{"do": "decide", "turn": p["turns"][-1], "why": "no %s was written" % ph["title"],
                      "choices": "redo %s | skip %s" % (ph["id"], ph["id"])}]
+        if wrong and p.get("corrections", 0) < 2:
+            return [{"do": "correct", "phase": ph["id"], "turn": p["turns"][-1],
+                     "why": "; ".join(wrong)}]
+        if wrong:
+            return [{"do": "decide", "turn": p["turns"][-1], "why": "; ".join(wrong),
+                     "choices": "redo %s | skip %s" % (ph["id"], ph["id"])}]
         if not ph.get("gate"):
             continue
         last = s["turns"][p["turns"][-1]]
-        return [dict(_gate(s, ph["id"], artifact or last["reply"], ph["title"]),
+        return [dict(_gate(s, ph["id"], _to_read(root, method, s, ph, artifact) or last["reply"],
+                           ph["title"]),
                      summary=(last.get("result") or {}).get("summary"))]
     return None
 
 
+def _to_read(root, method, s, ph, artifact):
+    return schedule.draw(root, method, s).get("view", artifact) if ph.get("check") else artifact
+
+
 def _unit_steps(root, method, s, team):
-    steps, limit = [], max(1, int(team.get("parallel", 1)))
+    steps, limit = [], _lanes(team, method)
+    plan = schedule.approved(root, method, s)
     active = [k for k, u in s["units"].items() if u["stage"] not in ("done", "human", "dropped")]
     stuck = any(u["stage"] == "human" for u in s["units"].values())
-    if len(active) < limit and (method.INDEPENDENT or not stuck):
-        for unit in method.units(root, s):
+    # A plan knows what a stuck story holds up. Without one, it may be everything.
+    if len(active) < limit and (method.INDEPENDENT or plan or not stuck):
+        ready = {u["id"]: u for u in method.units(root, s) if u["id"] not in s["units"]}
+        for uid in schedule.pick(plan, schedule.finished(plan, s), active, limit, ready) \
+                if plan else list(ready):
             if len(active) >= limit:
                 break
-            if unit["id"] in s["units"]:
-                continue
+            unit = ready[uid]
+            if plan:
+                x = plan["stories"][uid]
+                unit.update(pod=x["pod"], scope=x["touches"])
             with rs.edit(root) as st:
                 st["units"][unit["id"]] = dict(unit, stage="new")
             active.append(unit["id"])
@@ -201,6 +239,12 @@ def _unit_steps(root, method, s, team):
                           "choices": "redo %s | skip %s" % (uid, uid)})
     if not steps and not active:
         steps += method.closing(root, s)
+        waiting = schedule.stalled(plan, s) if plan and not steps else {}
+        if waiting:
+            steps.append({"do": "decide", "why": "nothing can start: " + "; ".join(
+                "%s waits for %s" % (k, ", ".join(v) or "BMAD to list it as ready")
+                for k, v in waiting.items()),
+                "choices": "redo schedule | redo or skip one of these stories"})
     return steps
 
 
@@ -273,8 +317,8 @@ def _start(root, method):
     started, attention, failed = [], [], 0
     for _ in range(4):  # finishing a story frees the next one
         steps = advance(root, method)
-        todo = [x for x in steps if x["do"] in ("dispatch", "nudge")]
-        attention = [x for x in steps if x["do"] not in ("dispatch", "nudge", "wait")]
+        todo = [x for x in steps if x["do"] in ("dispatch", "nudge", "correct")]
+        attention = [x for x in steps if x["do"] not in ("dispatch", "nudge", "correct", "wait")]
         if not todo:
             break
         again = False
@@ -291,10 +335,22 @@ def _start(root, method):
     out = {"started": started, "attention": attention}
     if any(t["state"] in turns.OPEN for t in rs.load(root)["turns"].values()):
         out["then"] = "wait"
+    if rs.load(root)["phases"].get("schedule", {}).get("state") == "approved":
+        try:
+            schedule.draw(root, method)
+        except RuntimeError as e:   # the work has started; a stale picture must not hide that
+            out["note"] = "schedule.md was not updated: %s" % e
     return out
 
 
 def _carry_out(root, method, step):
+    if step["do"] == "correct":
+        t = _continue(root, step["turn"], "A script found this in your file. Correct it: "
+                      + step["why"], phase=step["phase"])
+        with rs.edit(root) as s:
+            p = s["phases"][step["phase"]]
+            p["corrections"] = p.get("corrections", 0) + 1
+        return "%s: sent back to %s (%s)" % (step["phase"], t["agent"], t["turn"]), False
     if step["do"] == "nudge":
         turns.nudge(root, step["turn"])
         return "nudged %(agent)s (%(turn)s)" % step, False
@@ -319,7 +375,7 @@ def _start_phase_role(root, method, step):
     if step["phase"] != "views" and "views" in s["phases"] and \
             s["phases"].get("direction", {}).get("state") in ("approved", "skipped"):
         tidy(root, lambda n: not n.endswith(":view"))
-    ph = next(p for p in method.phases(root, s) if p["id"] == step["phase"])
+    ph = next(p for p in _phases(root, method, s) if p["id"] == step["phase"])
     name, setup = step["role"], None
     if ph.get("vary"):
         # Independent views are worth more from different vendors.
@@ -328,7 +384,8 @@ def _start_phase_role(root, method, step):
                    if engines.status(c["engine"]) == "ready" and c["engine"] not in _resting(s)]
         setup = options[ph["roles"].index(step["role"]) % len(options)] if options else None
     setup = setup or turns.choose(team, name, skip=_resting(s))
-    prompt = method.phase_prompt(root, s, ph, step["role"], setup["engine"])
+    prompt = schedule.prompt(root, method, s, ph) if ph["id"] in ("priorities", "schedule") \
+        else method.phase_prompt(root, s, ph, step["role"], setup["engine"])
     t = turns.dispatch(root, name, prompt, fresh=True, setup=_if_changed(s, name, setup))
     with rs.edit(root) as st:
         p = st["phases"].setdefault(ph["id"], {"turns": []})
@@ -362,10 +419,11 @@ def _if_changed(s, name, setup):
 def _start_unit(root, method, step):
     s, team, uid = rs.load(root), rs.team(root), step["unit"]
     u, job = dict(s["units"][uid]), step["job"]
-    parallel = int(team.get("parallel", 1)) > 1
-    suffix = ":" + uid if parallel else ""
+    parallel = _lanes(team, method) > 1
+    suffix = _suffix(uid, u, parallel)
     if u["stage"] == "new":
-        tidy(root, lambda n: turns.role_of(n) in ("dev", "reviewer"))
+        pair = ("dev" + suffix, "reviewer" + suffix)
+        tidy(root, lambda n: turns.role_of(n) in ("dev", "reviewer") if parallel else n in pair)
     if job in ("plan", "build") and u["stage"] in ("new", "retry", "build"):
         prepare_tree(root, method, uid, u, parallel)
     cwd = u.get("cwd") or root
@@ -422,6 +480,8 @@ def prepare_tree(root, method, uid, u, parallel):
     if u["stage"] == "retry":
         _save_attempt(u.get("cwd") or root, uid, u)
         method.reset(root, uid, u)
+    elif not parallel:
+        _set_aside(root, uid)
     method.mark_started(root, uid)
     rs.commit(root, outputs, "docs: update BMAD planning files")
     others = rs.dirty(root)
@@ -437,6 +497,30 @@ def prepare_tree(root, method, uid, u, parallel):
         u["cwd"] = tree
     if not u.get("base"):
         u["base"] = _git(u.get("cwd") or root, "rev-parse", "HEAD")
+    if not u.get("cwd"):
+        with rs.edit(root) as s:
+            s["tree"] = uid
+
+
+def _set_aside(root, uid):
+    """Take a stuck or skipped story's unfinished work off the branch before the next one.
+
+    Only the last story that used this folder: anything older has finished work on top.
+    """
+    s = rs.load(root)
+    last = s.get("tree")
+    u = s["units"].get(last)
+    if last == uid or not u or u.get("stage") not in ("human", "dropped") or not u.get("base"):
+        return
+    if s["turns"].get(u.get("turn"), {}).get("state") in turns.OPEN:
+        raise RuntimeError("%s was skipped but its agent still works in this folder; "
+                           "wait for it or close it" % last)
+    _save_attempt(root, last, u)
+    with rs.edit(root) as st:
+        # Without a base, a later `redo` starts fresh instead of stepping back again.
+        st["units"][last].pop("base")
+        if u.get("saved"):
+            st["units"][last]["saved"] = u["saved"]
 
 
 def _save_attempt(cwd, uid, u):
@@ -460,6 +544,8 @@ def _save_attempt(cwd, uid, u):
 def finish(root, method, uid):
     """Merge a parallel story, record it as done, and commit the record."""
     u = rs.load(root)["units"][uid]
+    changed = rs.git(u.get("cwd") or root, "diff", "--name-only", "%s..HEAD" % u["base"], "--", ".",
+                     ":(exclude)" + method.output_folder(root)).splitlines() if u.get("base") else []
     if u.get("cwd"):
         left = rs.dirty(u["cwd"])
         if left:
@@ -471,13 +557,13 @@ def finish(root, method, uid):
             rs.git(root, "merge", "--abort")
             raise RuntimeError("%s conflicts with the work branch; ask dev to merge it in %s (%s)"
                                % (uid, u["cwd"], e))
-        for agent in ("dev:" + uid, "reviewer:" + uid):
-            turns.close_agent(root, agent)
+        for role in ("dev", "reviewer"):
+            turns.close_agent(root, role + _suffix(uid, u, True))
         _git(root, "worktree", "remove", u["cwd"])
     method.mark_done(root, uid, u)
     rs.commit(root, method.output_folder(root), "chore: mark story %s done" % uid)
     with rs.edit(root) as s:
-        s["units"][uid]["stage"] = "done"
+        s["units"][uid].update(stage="done", outside=schedule.outside(changed, u.get("scope")))
     return "%s: done" % uid
 
 
@@ -500,7 +586,7 @@ def decide(root, method, gate, approved, notes=""):
             else:
                 st["units"][uid].update(stage="approved", done_checkpoint=False)
     else:
-        ph = next((p for p in method.phases(root, s) if p["id"] == gate), None)
+        ph = next((p for p in _phases(root, method, s) if p["id"] == gate), None)
         if not ph:
             raise RuntimeError("no gate %r" % gate)
         p = s["phases"].get(gate)
@@ -508,6 +594,8 @@ def decide(root, method, gate, approved, notes=""):
             if not p:
                 return redo(root, gate, notes)
             return _continue(root, p["turns"][-1], notes, phase=gate)
+        if ph.get("check"):
+            schedule.approve(root, method)
         with rs.edit(root) as st:
             st["phases"].setdefault(gate, {"turns": []})["state"] = "approved"
     rs.log(root, "approvals.jsonl", gate=gate, approved=approved,
@@ -550,6 +638,8 @@ def reply(root, tid, text):
 
 def redo(root, name, notes=""):
     """Start a phase or story again from the beginning, in a new session."""
+    if name == "schedule":
+        schedule.forget_crew(root)
     with rs.edit(root) as s:
         if name in s["units"]:
             u = s["units"][name]
@@ -562,8 +652,12 @@ def redo(root, name, notes=""):
     return {"redo": name}
 
 
-def skip(root, name):
+def skip(root, name, method=None):
+    story = method and name not in rs.load(root)["units"] and next(
+        (x for x in method.stories(root) if x["id"] == name), None)
     with rs.edit(root) as s:
+        if story:
+            s["units"][name] = {"id": name, "title": story["title"]}
         if name in s["units"]:
             s["units"][name]["stage"] = "dropped"
         else:

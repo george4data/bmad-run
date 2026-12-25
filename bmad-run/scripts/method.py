@@ -185,6 +185,17 @@ def units(root, s):
             for _, key, _, status in STORY.findall(_sprint(root)) if status != "done"]
 
 
+def stories(root):
+    """Every story with what BMAD knows about its order. BMAD 6 records none."""
+    listed = spec_stories(root)
+    if listed:
+        return [{"id": "%s/%s" % (os.path.basename(folder), e["id"]), "title": e["title"], "after": [],
+                 "done": common.frontmatter(_story_file(folder, e["id"]) or "").get("status") == "done",
+                 "file": os.path.join(folder, "SPEC.md")} for folder, e in listed]
+    return [{"id": key, "title": key.split("-", 2)[2].replace("-", " "), "after": [],
+             "done": status == "done"} for _, key, _, status in STORY.findall(_sprint(root))]
+
+
 def build_prompt(root, uid, u, engine, job):
     f = folders(root)
     if u.get("folder"):

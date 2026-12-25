@@ -74,6 +74,8 @@ class Adapter(Project, unittest.TestCase):
         self.assertIn("  epic-1: in-progress\n  1-1-add-item: in-progress\n", text)
         self.assertIn("# comment that must survive", text)
         self.assertEqual(method.closing(self.root, s), [])
+        self.assertEqual([(x["id"], x["done"], x["after"]) for x in method.stories(self.root)],
+                         [("1-1-add-item", False, []), ("1-2-remove-item", False, [])])
         for uid in ("1-1-add-item", "1-2-remove-item"):
             method.mark_done(self.root, uid, {})
         self.assertEqual(method.units(self.root, s), [])

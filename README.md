@@ -26,11 +26,20 @@ routine work, so the coordinator spends tokens only on decisions:
    your idea without seeing the others, on different vendors when possible. One
    of them then settles only the points where they disagree.
 2. **Documents.** PRD, UX and architecture, each with your approval.
-3. **Stories.** For each story: build in a fresh session, review by another
+3. **Schedule.** The product manager ranks the stories. The architect turns them
+   into a graph: what each one needs, which files it changes, and which pod takes
+   it. A pod is one builder and one reviewer that own an area, such as backend or
+   UI. A script checks the graph, and you approve it.
+4. **Stories.** For each story: build in a fresh session, review by another
    vendor, fix, check the fixes, done.
 
 When a story is blocked, it goes to another vendor or a higher effort. The same
-attempt is never repeated. The failed work stays on its own branch.
+attempt is never repeated. The failed work stays on its own branch, and only the
+stories that need the blocked one wait for it.
+
+`.bmad/schedule.md` shows the graph, the pods, the longest chain and how much a
+second or third lane would save. Open it with `cmux markdown open`; it follows
+the run.
 
 Agents hand over to each other on cmux events, not on a timer. When a builder
 stops, its result is read from a file and the reviewer, whose pane is already
@@ -99,7 +108,9 @@ approvals and permission answers. Delete the folder to start over.
 
 - Grok's events and dialogs are covered by the screen fallback but were not
   tested with a signed-in Grok.
-- Parallel stories (`"parallel": 2` or more) are off by default.
+- Stories are built one at a time. The schedule already plans several lanes, but
+  nothing yet tests the shared branch after each merge. On BMAD 7,
+  `"parallel": 2` or more is an experiment; on BMAD 6 it is ignored.
 
 ## Contributing
 
