@@ -107,6 +107,14 @@ class Schedule(unittest.TestCase):
         plan = schedule.read(self.root, self.plan(self.GOOD))[0]
         self.assertEqual([schedule.simulate(plan, n)[0] for n in (1, 2)], [6, 4])
 
+    def test_same_files_without_an_order_are_pointed_out(self):
+        rows = dict(self.GOOD, d=("ui", ["ui/c", "api/b"], [], "S", 2))
+        remarks = schedule.read(self.root, self.plan(rows))[2]
+        self.assertIn("d changes the same files as b, c, but the plan does not say which comes first",
+                      remarks)
+        rows["d"] = ("ui", ["ui/c", "api/b"], ["b", "c"], "S", 2)
+        self.assertFalse([r for r in schedule.read(self.root, self.plan(rows))[2] if "same files" in r])
+
     def test_crew_uses_two_vendors(self):
         m = self.plan(self.GOOD)
         plan, team = schedule.read(self.root, m)[0], rs.team(self.root)
