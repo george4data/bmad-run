@@ -12,25 +12,13 @@ permission prompt (this hook stays silent / makes no decision).
 
 Two things it must get right:
 
-1. TRUSTED ENTRYPOINTS (fixes the `/bmad-run auto` prompt-on-spawn bug).
-   The orchestrator launches roles with e.g.
-       bash <skill>/scripts/spawn_role.sh reviewer agy /path opus "" --sandbox \\
-            --dangerously-skip-permissions
-   Those `--dangerously-skip-permissions` / `--sandbox` tokens are the ROLE's
-   configured launch flags (from team.json), passed THROUGH a known bmad-run
-   script — not an ad-hoc dangerous command. A naive text scan sees "--force"-
-   like tokens and refuses, forcing a manual prompt. So when the command's
-   program is one of bmad-run's own scripts (by basename), we treat its own
-   flag arguments as data and only scan for INJECTION (command substitutions /
-   write redirects), which a launch flag can't legitimately contain.
+1. TRUSTED ENTRYPOINTS. When the program is one of bmad-run's own scripts, in
+   bmad-run's own folder, its arguments are data. They are scanned only for
+   injection (command substitutions and write redirects). bmad_run.py applies
+   references/pause-triggers.json itself before it answers any agent's dialog.
 
-2. MODE AWARENESS (`supervised` vs `auto`).
-   In `auto` the orchestrator runs unattended, so we widen the auto-approve set
-   to the orchestration mechanics. We NEVER auto-approve the consequential
-   classes in references/pause-triggers.json (cloud/infra, publish/push,
-   secrets/spend, destructive-fs) in EITHER mode — those always escalate to the
-   real human. The mode is read from .bmad/run-state.json (autonomy.mode),
-   falling back to .bmad/autonomy, default 'supervised'.
+2. MODE. `auto` never widens what this hook approves. The mode is only named in
+   the reason, so the transcript shows which kind of run it was.
 
 The classic hard part remains: the orchestrator's own poll loops `grep` the
 sub-agent screen for danger markers, so the loop TEXT literally contains
@@ -52,17 +40,18 @@ import sys
 
 # Commands that are in-scope for auto-approval at all. cmux verbs + the bmad-run
 # helper scripts. (A command must touch one of these to be considered.)
-SCOPE_MARKERS = ("cmux", "await_idle.sh", "read_reply.sh", "send_prompt.sh",
-                 "layout.sh", "spawn_role.sh", "resolve_autonomy.sh",
-                 "model_flags.sh", "check_models.sh", "setup_project_hooks.sh",
-                 "preflight.sh", "init_team.sh", "sync_codex_skills.sh")
+SCOPE_MARKERS = ("cmux", "bmad_run.py", "setup_project_hooks.sh")
 
 # bmad-run's OWN helper scripts — when one of these is the program being run,
 # its argument flags are configured launch flags (data), not a top-level danger.
-TRUSTED_SCRIPTS = ("await_idle.sh", "read_reply.sh", "send_prompt.sh",
-                   "layout.sh", "spawn_role.sh", "resolve_autonomy.sh",
-                   "model_flags.sh", "check_models.sh", "setup_project_hooks.sh",
-                   "preflight.sh", "init_team.sh", "sync_codex_skills.sh")
+TRUSTED_SCRIPTS = ("bmad_run.py", "setup_project_hooks.sh")
+# What a poll loop around cmux may run besides cmux itself. Anything else, such
+# as an interpreter, awk, or an unknown script, goes to the normal prompt.
+LOOP_PROGRAMS = {"cmux", "grep", "rg", "sed", "jq", "sleep", "echo", "printf", "cat",
+                 "head", "tail", "wc", "tr", "cut", "sort", "uniq", "date", "seq", "true",
+                 "false", "test", "[", "[[", "break", "continue", "exit", "read"}
+KEYWORDS = {"do", "done", "then", "else", "fi", "if", "elif", "while", "until", "!", "time"}
+INTERPRETERS = ("bash", "sh", "zsh", "python3", "python")
 
 # Dangerous binaries / flags, matched on the de-quoted skeleton (word-boundary).
 # These mirror references/pause-triggers.json (destructive_fs_outside_tree +
@@ -125,16 +114,7 @@ def strip_benign_redirects(s: str) -> str:
 
 
 def autonomy_mode() -> str:
-    """Resolve the run's autonomy mode. run-state.json (autonomy.mode) wins;
-    then .bmad/autonomy (a one-word file); default 'supervised'. CWD is the
-    project root when the orchestrator runs, so relative .bmad paths resolve."""
-    try:
-        with open(os.path.join(".bmad", "run-state.json")) as f:
-            m = ((json.load(f) or {}).get("autonomy") or {}).get("mode")
-            if m in ("supervised", "auto"):
-                return m
-    except Exception:
-        pass
+    """The run's mode, from .bmad/autonomy. Default: supervised."""
     try:
         with open(os.path.join(".bmad", "autonomy")) as f:
             m = f.read().strip()
@@ -145,34 +125,62 @@ def autonomy_mode() -> str:
     return "supervised"
 
 
-def program_basenames(skeleton: str) -> list:
-    """Best-effort: the first token of the command and of each ; | && || segment,
-    as basenames. Used to detect a trusted-script entrypoint. `bash X/foo.sh`
-    yields 'foo.sh' (we skip the interpreter word)."""
+def programs(skeleton: str) -> list:
+    """The program each command segment runs. `bash X/foo.sh` yields X/foo.sh.
+    A newline separates commands just as `;` does."""
     names = []
-    for seg in re.split(r"(?:\|\||&&|[;|&])", skeleton):
+    for seg in re.split(r"[;|&\n]+", skeleton):
         toks = seg.split()
         if not toks:
             continue
         first = toks[0]
-        if os.path.basename(first) in ("bash", "sh", "zsh", "python3", "python") and len(toks) > 1:
+        if os.path.basename(first) in INTERPRETERS and len(toks) > 1:
             first = toks[1]
-        names.append(os.path.basename(first))
+        names.append(first)
     return names
+
+
+def only_loop_programs(skeleton: str) -> bool:
+    for seg in re.split(r"[;|&\n(){}`]+|\$(?=\()", skeleton):
+        toks = seg.split()
+        while toks and (toks[0] in KEYWORDS or re.match(r"^\w+=", toks[0])):
+            toks.pop(0)
+        if not toks or toks[0] == "for":
+            continue
+        if toks[0] == "sed" and any(t.startswith("-i") or t == "--in-place" for t in toks):
+            return False
+        ours = toks[0] in INTERPRETERS and len(toks) > 1 and is_our_script(toks[1])
+        if not (ours or toks[0] in LOOP_PROGRAMS or is_our_script(toks[0])):
+            return False
+    return True
+
+
+def is_our_script(program: str) -> bool:
+    """A known name is not enough: it must also be in a bmad-run folder."""
+    folder, name = os.path.split(os.path.expanduser(program))
+    if name not in TRUSTED_SCRIPTS or not folder:
+        return False
+    if os.path.realpath(folder) == os.path.dirname(os.path.realpath(__file__)):
+        return True
+    return ".." not in folder.split(os.sep) and any(
+        os.path.normpath(folder) == os.path.join(base, skills, "bmad-run", "scripts")
+        for base in ("", os.getcwd(), os.path.expanduser("~"))
+        for skills in (".claude/skills", ".agents/skills", ".grok/skills",
+                       ".codex/skills", ".agy/skills"))
+
+
+def drop_literal_heredocs(cmd: str) -> str:
+    """Remove bodies of <<'EOF' heredocs: the shell never expands them."""
+    return re.sub(r"<<-?\s*(['\"])(\w+)\1([^\n]*)\n.*?\n\s*\2(?=\n|$)", r"\3",
+                  cmd, flags=re.DOTALL)
 
 
 def is_trusted_entrypoint(skeleton: str) -> bool:
     """True iff EVERY command segment's program is a bmad-run helper script or
     cmux. (If any segment is something else, we don't get the entrypoint pass —
     fall back to the normal danger scan.)"""
-    names = program_basenames(skeleton)
-    if not names:
-        return False
-    for n in names:
-        if n == "cmux" or n in TRUSTED_SCRIPTS:
-            continue
-        return False
-    return True
+    names = programs(skeleton)
+    return bool(names) and all(n == "cmux" or is_our_script(n) for n in names)
 
 
 def is_safe(cmd: str, mode: str) -> bool:
@@ -180,27 +188,16 @@ def is_safe(cmd: str, mode: str) -> bool:
         return False
     skeleton = strip_benign_redirects(strip_quotes_keep_subs(cmd))
 
-    # Trusted-entrypoint pass: the program is one of OUR scripts (or cmux). Its
-    # flag arguments are configured launch flags, not top-level commands — so we
-    # scan only for injection (subs/redirects), not the flag tokens themselves.
-    # This is what lets `spawn_role.sh ... --dangerously-skip-permissions` (an
-    # agy reviewer's launch flags) auto-approve instead of prompting.
-    if is_trusted_entrypoint(skeleton):
-        if INJECT.search(skeleton):
-            return False
-        if REDIRECT.search(skeleton):
-            return False
-        return True
+    # A prompt piped in as a quoted heredoc is data for our script, so it is left
+    # out here, and only here: `bash <<'EOF'` still gets the full scan below.
+    plain = strip_benign_redirects(strip_quotes_keep_subs(drop_literal_heredocs(cmd)))
+    if is_trusted_entrypoint(plain):
+        return not (INJECT.search(plain) or REDIRECT.search(plain))
 
-    # Not a pure trusted entrypoint (e.g. a poll loop that also greps a screen):
-    # full danger scan. In supervised mode this is the only path; in auto mode it
-    # still applies to anything that isn't a clean entrypoint — we never widen
-    # past the danger scan for arbitrary commands.
-    if DANGER.search(skeleton):
+    # A poll loop around cmux: full danger scan, and only read-only programs.
+    if DANGER.search(skeleton) or REDIRECT.search(skeleton):
         return False
-    if REDIRECT.search(skeleton):
-        return False
-    return True
+    return only_loop_programs(skeleton)
 
 
 def is_hard_dangerous(cmd: str) -> bool:

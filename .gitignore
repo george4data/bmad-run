@@ -13,6 +13,4 @@ bmad-run-skill.zip
 
 # Runtime state the orchestrator writes into a TARGET project. Listed here so a
 # stray copy in this repo is ignored; it is never committed.
-.bmad/run-state.json
-.bmad/autonomy
-.bmad/prompts/
+.bmad/

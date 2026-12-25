@@ -1,10 +1,10 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "bmad-run pause-triggers — the ONLY actions that stop an auto run",
-  "description": "Single source of truth for what the orchestrator must NEVER self-approve, even in `auto` mode. Consumed by BOTH layers: (A) approve_cmux_loops.py (the orchestrator's own Bash hook) and (B) the SKILL.md §5 classifier (how the orchestrator answers sub-agents' prompts). In `auto` mode the orchestrator runs everything else on its own AND approves the §6 BMAD product gates (PRD/architecture/UX/readiness) on the human's behalf; it stops and escalates to the REAL human ONLY for a class listed here. Keep this list tight: anything consequential, hard-to-reverse, or outward-facing belongs here; routine in-tree mechanics do NOT.",
+  "description": "Commands only the human may approve, in every mode. Read by bmad_run.py (`answer`) before it approves an agent's permission dialog, and mirrored in the ask/deny lists that setup_project_hooks.sh writes. Anything consequential, hard to reverse, or outward-facing belongs here; routine work inside the project does not.",
 
   "version": 1,
-  "note_for_maintainers": "Patterns are case-insensitive substrings/word-fragments matched against a de-quoted command SKELETON (string literals removed, command substitutions kept) — NOT against arbitrary screen text. Adding a pattern here makes BOTH layers treat it as a hard stop. The orchestrator's own helper-script invocations (spawn_role.sh/layout.sh/await_idle.sh/...) are trusted entrypoints and are NOT scanned for these patterns when their script path is one of bmad-run's own scripts and their flags match team.json — see approve_cmux_loops.py.",
+  "note_for_maintainers": "Patterns are matched without regard to case, from the start of a word, against the whole text of the dialog. A pattern still matches when the terminal wrapped it over two lines.",
 
   "classes": {
     "cloud_infra": {

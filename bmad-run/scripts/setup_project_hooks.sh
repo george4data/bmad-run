@@ -6,7 +6,7 @@
 # <project>/.grok/hooks/bmad-run-pretooluse.json (grok-native), and
 # <project>/.codex/hooks.json (Codex-native) so the
 # orchestrator never stalls on permission prompts for cmux terminal control/query:
-#   - permissions.allow: "Bash(cmux:*)" + the bmad-run helper scripts
+#   - permissions.allow: "Bash(cmux:*)" + the bmad_run.py
 #   - Claude/Grok PreToolUse(Bash): approve_cmux_loops.py auto-approves
 #     compound cmux poll loops (which allow-list patterns can't match) while still
 #     letting anything dangerous fall through to a normal prompt.
@@ -43,27 +43,17 @@ except Exception:
 # --- permissions.allow ------------------------------------------------------
 allow = data.setdefault("permissions", {}).setdefault("allow", [])
 want = ["Bash(cmux:*)"]
-for name in ("await_idle.sh", "read_reply.sh", "send_prompt.sh", "layout.sh",
-             "spawn_role.sh", "resolve_autonomy.sh", "model_flags.sh",
-             "check_models.sh", "sync_codex_skills.sh"):
-    want.append(f"Bash(bash {os.path.join(scripts_dir, name)}:*)")
-    want.append(f"Bash(bash .claude/skills/bmad-run/scripts/{name}:*)")
-    want.append(f"Bash(bash .grok/skills/bmad-run/scripts/{name}:*)")
-    want.append(f"Bash(bash {os.path.join(project, '.grok', 'skills', 'bmad-run', 'scripts', name)}:*)")
-    want.append(f"Bash(bash .agents/skills/bmad-run/scripts/{name}:*)")
-    want.append(f"Bash(bash {os.path.join(project, '.agents', 'skills', 'bmad-run', 'scripts', name)}:*)")
+for folder in (scripts_dir, ".claude/skills/bmad-run/scripts", ".agents/skills/bmad-run/scripts",
+               ".grok/skills/bmad-run/scripts"):
+    want.append(f"Bash(python3 {os.path.join(folder, 'bmad_run.py')}:*)")
 
-# BMAD's own in-tree scripts: every persona/workflow skill runs
-# `python3 <project>/_bmad/scripts/resolve_customization.py` (and resolve_config.py)
-# on load — a read-only TOML merge, no network, no writes. Without these, ALL SIX
-# persona loads prompt during layout.sh (when the orchestrator is blocked inside
-# the script and can't answer), stalling each pane for its full settle timeout.
-# Allowlist them narrowly (specific scripts, both abs + relative invocation) — NOT
-# a `python3 *` blanket (that footgun is pruned below).
-for pyscript in ("resolve_customization.py", "resolve_config.py"):
-    want.append(f"Bash(python3 {os.path.join(project, '_bmad', 'scripts', pyscript)}:*)")
-    want.append(f"Bash(python3 _bmad/scripts/{pyscript}:*)")
-want.append(f"Bash(python3 {os.path.join(project, '_bmad', 'scripts')}/:*)")  # dir prefix (any _bmad script)
+# BMAD's own in-tree scripts.
+# BMAD runs them through uv. The prefix is a path inside _bmad/,
+# so it cannot be used to run anything else.
+for folder in ("_bmad/scripts/", "_bmad/method/scripts/"):
+    for base in ("", project + "/"):
+        want.append(f"Bash(uv run {base}{folder}:*)")
+        want.append(f'Bash(uv run "{base}{folder}:*)')
 
 # Conservative "safe dev" ops so SUB-AGENTS using the Claude-compatible
 # settings path (Claude and Grok; Grok loads .claude/settings.local.json)

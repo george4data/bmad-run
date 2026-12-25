@@ -26,7 +26,7 @@ SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 SKILL_NAME="bmad-run"
 
 claude_dir() { [ "$SCOPE" = "global" ] && echo "$HOME/.claude/skills" || echo "$PWD/.claude/skills"; }
-agy_dir()    { [ "$SCOPE" = "global" ] && echo "$HOME/.agy/skills"    || echo "$PWD/.agy/skills"; }
+agy_dir()    { [ "$SCOPE" = "global" ] && echo "$HOME/.gemini/antigravity-cli/skills" || echo "$PWD/.agents/skills"; }
 grok_dir()   { [ "$SCOPE" = "global" ] && echo "$HOME/.grok/skills"   || echo "$PWD/.grok/skills"; }
 codex_dir()  { [ "$SCOPE" = "global" ] && echo "$HOME/.agents/skills" || echo "$PWD/.agents/skills"; }
 
@@ -50,22 +50,15 @@ if [ "$want_claude" -eq 0 ] && [ "$want_agy" -eq 0 ] && [ "$want_grok" -eq 0 ] &
   exit 1
 fi
 
-# Dev-only files that must NOT ship inside the installed skill (diagnostics,
-# not part of the runtime). Matched by basename under scripts/.
-DEV_ONLY="events_probe.sh"
-
 install_to() {
   local base="$1" dest="$1/$SKILL_NAME"
   mkdir -p "$base"
   rm -rf "$dest"
   mkdir -p "$dest/scripts" "$dest/references"
   cp "$SRC_DIR/SKILL.md" "$dest/"
-  # Copy runtime scripts, skipping directories (__pycache__) and dev-only diagnostics.
+  # Files only: this skips __pycache__.
   for f in "$SRC_DIR"/scripts/*; do
     [ -f "$f" ] || continue
-    case "$(basename "$f")" in
-      $DEV_ONLY) continue ;;
-    esac
     cp "$f" "$dest/scripts/"
   done
   cp -R "$SRC_DIR"/references/. "$dest/references/"
@@ -83,8 +76,8 @@ echo "Installing '$SKILL_NAME' ($SCOPE scope):"
 # .claude/settings.local.json (claude + grok both read it), .grok/hooks/, and
 # .codex/hooks.json
 # with the cmux auto-approval hook + allowlist so the orchestrator never stalls
-# on permission prompts. (Global installs do this at first /bmad-run via
-# preflight, since the project isn't known at install time.)
+# on permission prompts. (Global installs do this in `bmad_run.py init`, since
+# the project isn't known at install time.)
 if [ "$SCOPE" = "project" ]; then
   HOOK_SETUP=""
   [ "$want_claude" -eq 1 ] && HOOK_SETUP="$(claude_dir)/$SKILL_NAME/scripts/setup_project_hooks.sh"
@@ -99,15 +92,10 @@ fi
 
 cat <<EOF
 
-Done. Next:
-  1) Ensure BMAD is installed in your project:  npx bmad-method install
-  2) (optional) create .bmad/team.json or let bmad-run scaffold it
-  3) cd into your project, launch your orchestrator CLI (claude, grok, agy, or codex)
-  4) run:  /bmad-run (Claude/Grok/Agy) or \$bmad-run (Codex)
-           Add "auto" for unattended mode and/or "vertical" for a portrait grid.
-           Example: /bmad-run auto vertical  (Codex: \$bmad-run auto vertical)
-           Auto pauses only for cloud/infra, publish/push, secrets, destructive ops.
+Done. Next, in your project:
+  1) Install BMAD if it is missing, for every CLI you use:  npx bmad-method install
+  2) Start your coordinator CLI inside cmux (claude, codex, grok or agy)
+  3) Run /bmad-run, or \$bmad-run in Codex. Add "auto" to run unattended.
 
-Some CLIs require enabling skills in settings and/or a window reload before
-new skills appear.
+Some CLIs need a restart before a new skill appears.
 EOF
