@@ -182,7 +182,8 @@ def _phase_steps(root, method, s, team):
 def _unit_steps(root, method, s, team):
     steps, limit = [], max(1, int(team.get("parallel", 1)))
     active = [k for k, u in s["units"].items() if u["stage"] not in ("done", "human", "dropped")]
-    if len(active) < limit:
+    stuck = any(u["stage"] == "human" for u in s["units"].values())
+    if len(active) < limit and (method.INDEPENDENT or not stuck):
         for unit in method.units(root, s):
             if len(active) >= limit:
                 break

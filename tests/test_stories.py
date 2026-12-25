@@ -20,6 +20,7 @@ class FakeMethod:
 
     def __init__(self, todo, planning=False):
         self.todo, self.planning, self.done, self.resets = todo, planning, [], []
+        self.INDEPENDENT = False
 
     def phases(self, root, s):
         return (common.idea_phases("analyst") + [
@@ -213,6 +214,20 @@ class Pipeline(unittest.TestCase):
         out = self.start(m)
         self.assertEqual(out["attention"][0]["do"], "decide")
         self.assertEqual(len(self.sent), 2)
+
+    def test_stuck_story_holds_back_the_ones_after_it(self):
+        for independent, sent in ((False, 3), (True, 4)):
+            with self.subTest(independent=independent):
+                m = FakeMethod([{"id": "1-1"}, {"id": "1-2"}])
+                m.INDEPENDENT = independent
+                self.sent.clear()
+                with rs.edit(self.root) as s:
+                    s["units"].clear()
+                self.start(m)
+                for _ in range(3):
+                    self.finish("blocked")
+                    self.start(m)
+                self.assertEqual(len(self.sent), sent)
 
     def test_quota_moves_to_another_engine(self):
         m = FakeMethod([{"id": "1-1"}])
