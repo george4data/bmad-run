@@ -9,6 +9,7 @@ import common
 import runstate as rs
 
 NAME = "v6"
+INDEPENDENT = False    # a later story may build on an earlier one
 MINIMUM = (6, 12)
 ROLES = {"analyst": ("standard", "high"), "pm": ("strong", "high"), "ux": ("standard", "high"),
          "architect": ("strong", "high"), "dev": ("strong", "high"), "reviewer": ("strong", "high")}
