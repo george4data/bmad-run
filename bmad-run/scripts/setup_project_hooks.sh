@@ -12,6 +12,7 @@
 #     letting anything dangerous fall through to a normal prompt.
 #   - Codex PermissionRequest(Bash): the same policy returns Codex's native allow
 #     envelope; a Codex PreToolUse hook separately hard-denies the destructive set.
+#   - Codex rules: .codex/rules/bmad-run.rules forbids what only the human may do.
 #
 # Safe to run repeatedly: it dedupes allow entries and won't add the hook twice.
 # Prints "CHANGED ..." with what (if anything) it modified.
@@ -273,6 +274,27 @@ if codex_hook_added or not os.path.exists(codex_hook_path):
     with open(codex_hook_path, "w") as f:
         json.dump(codex_data, f, indent=2)
         f.write("\n")
+
+# --- Codex rules -------------------------------------------------------------
+# Codex runs project hooks only after the user has trusted them one by one, and a
+# personal rule such as `allow git push` would win over its normal question. In
+# rule files the strictest decision wins, so these hold whatever the user allows.
+# Local clean-up stays out: Codex's sandbox already keeps it inside the project.
+LOCAL = ("rm -r ", "rmdir", "git branch -D", "git branch -d", "drop ", "truncate ")
+with open(os.path.join(os.path.dirname(scripts_dir), "references", "pause-triggers.json")) as f:
+    classes = json.load(f)["classes"]
+lines = ["# Written by bmad-run from pause-triggers.json. Do not edit; it is replaced."]
+for cls in classes.values():
+    for pattern in cls["patterns"]:
+        if not pattern.startswith(LOCAL):
+            lines.append("prefix_rule(pattern=%s, decision=\"forbidden\", justification=%s)" % (
+                json.dumps(pattern.split()),
+                json.dumps("Only the human runs this (%s). Report it and go on without it."
+                           % cls["label"])))
+rules_path = os.path.join(codex_dir, "rules", "bmad-run.rules")
+os.makedirs(os.path.dirname(rules_path), exist_ok=True)
+with open(rules_path, "w") as f:
+    f.write("\n".join(lines) + "\n")
 
 print(
     f"CHANGED allow+={added_allow} ask+={added_ask} deny+={added_deny} "

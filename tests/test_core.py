@@ -356,6 +356,22 @@ class Dialog(FakeCmux, unittest.TestCase):
         self.assertIsNone(self.send()["received"])
         self.assertEqual(len([c for c in self.calls() if "paste" in c]), 2)
 
+    def test_codex_builders_are_told_to_ask_for_git(self):
+        def prompt(engine, **kw):
+            with rs.edit(self.root) as s:
+                s["agents"]["dev"], s["turns"] = {"surface": "S1", "engine": engine}, {}
+            self.patch_engine()
+            t = turns.dispatch(self.root, "dev", "build", unit="1-1", **kw)
+            with open(rs.path(self.root, "prompts", t["id"] + ".md")) as f:
+                return "request for approval" in f.read()
+        self.assertEqual([prompt("codex"), prompt("codex", readonly=True), prompt("claude")],
+                         [True, False, False])
+
+    def patch_engine(self):
+        old = turns.engine_running
+        turns.engine_running = lambda *a: True
+        self.addCleanup(setattr, turns, "engine_running", old)
+
     def test_busy_claude_gets_a_note_at_once(self):
         self.send()
         self.assertEqual(turns.message(self.root, "architect", "dev", "use the queue"), "now")

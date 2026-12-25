@@ -101,7 +101,7 @@ Roles, models and fallbacks are in `.bmad/team.json`; see
 - Your uncommitted files are never touched. The run stops and names them.
 
 Installing merges permission rules and a hook into `.claude/settings.local.json`,
-`.codex/hooks.json` and `.grok/hooks/`. Your own entries stay.
+`.codex/hooks.json`, `.codex/rules/bmad-run.rules` and `.grok/hooks/`. Your own entries stay.
 
 ## Files in your project
 

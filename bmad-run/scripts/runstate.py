@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 
-OURS = (".bmad/", ".codex/hooks.json", ".grok/hooks/bmad-run-pretooluse.json",
+OURS = (".bmad/", ".codex/hooks.json", ".codex/rules/bmad-run.rules", ".grok/hooks/bmad-run-pretooluse.json",
         ".claude/settings.local.json")
 
 

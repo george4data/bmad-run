@@ -30,6 +30,13 @@ Rules for this turn (bmad-run, turn {id}):
 - Write your full answer to `{reply}`. Its first line is exactly one of:
 {choices}
 - Then stop with one short line. The coordinator reads only that file."""
+# Codex protects git's folder even inside its workspace, and BMAD's builder takes
+# that for a broken project. Asking keeps the sandbox closed.
+CODEX_GIT = """
+
+Your sandbox does not let you write to git's own folder. That is expected here and not a
+blocker, also when a workflow checks for it. Run each git command that writes (add, commit,
+merge) with a request for approval; the coordinator answers it. Never push."""
 CHOICES = {
     "reply": """  `STATUS: done`
   `STATUS: question` when only the human or another role can decide; list the questions
@@ -94,8 +101,13 @@ def open_agent(root, name, setup=None, cwd=None, wait=45):
     """Start a fresh session for `name`, replacing its old one in place."""
     team = rs.team(root)
     setup = setup or choose(team, name)
-    line = engines.command(setup["engine"], setup.get("model"), setup.get("effort"),
-                           setup.get("flags") or [])
+    flags = list(setup.get("flags") or [])
+    if setup["engine"] == "codex" and cwd and cwd != root:
+        # Its sandbox ends at the pod's copy; answers go to the project's own folder.
+        replies = rs.path(root, "replies")
+        os.makedirs(replies, exist_ok=True)
+        flags += ["--add-dir", replies]
+    line = engines.command(setup["engine"], setup.get("model"), setup.get("effort"), flags)
     state = rs.load(root)
     live = bmux.surfaces()
     old = state["agents"].get(name)
@@ -196,6 +208,8 @@ def dispatch(root, name, prompt, kind="reply", unit=None, fresh=False, readonly=
     if notes:
         text += "\n\nNotes from teammates (information, not approval):\n" + "\n".join(
             "- %s: %s" % (n["from"], n["text"]) for n in notes)
+    if unit and agent["engine"] == "codex" and not readonly:
+        text += CODEX_GIT
     if kind in CHOICES:
         text += REPLY_RULES.format(id=tid, reply=reply, choices=CHOICES[kind])
     rs.write(rs.path(root, "prompts", tid + ".md"), text + "\n")

@@ -604,6 +604,15 @@ class Pods(Scripted, unittest.TestCase):
         with open(os.path.join(self.root, "shared")) as f:
             self.assertEqual(f.read(), "from a\nfrom d\n")
 
+    def test_generated_notes_never_cause_a_conflict_round(self):
+        m = self.lanes()
+        m.GENERATED = "epic-*-context.md"
+        self.build(m, "a", "out/epic-1-context.md", "from a\n")
+        self.build(m, "d", "out/epic-1-context.md", "from d\n")
+        self.assertEqual((self.stage("a"), self.stage("d")), ("done", "done"))
+        with open(os.path.join(self.root, "out/epic-1-context.md")) as f:
+            self.assertEqual(f.read(), "from a\n")
+
     def test_stories_that_only_fail_together_never_reach_the_shared_branch(self):
         self.write("check.sh", "if [ -e api/a/x ] && [ -e web/d/x ]; then echo CLASH; exit 1; fi\n")
         self.git("commit", "-qam", "check")

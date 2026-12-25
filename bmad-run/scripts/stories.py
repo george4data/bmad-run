@@ -4,6 +4,7 @@
 do=dispatch are started by code. Every other step needs a decision, and says so.
 Version differences live in `method`; nothing here names a BMAD version.
 """
+import fnmatch
 import json
 import os
 import shutil
@@ -665,6 +666,21 @@ def _save_attempt(cwd, uid, u):
     u["saved"] = side
 
 
+def _unmerged(cwd):
+    return rs.git(cwd, "diff", "--name-only", "--diff-filter=U").splitlines()
+
+
+def _keep_finished_notes(cwd, method):
+    """Settle a conflict that is only in notes BMAD generates: keep the finished ones."""
+    files = _unmerged(cwd)
+    if not files or not all(fnmatch.fnmatch(os.path.basename(f), getattr(method, "GENERATED", ""))
+                            for f in files):
+        return False
+    _git(cwd, "checkout", "-q", "--theirs", "--", *files)
+    _git(cwd, "add", "--", *files)
+    return True
+
+
 def combine(root, method, uid):
     """Join a story with the finished work in its own folder, and test the result there.
 
@@ -678,11 +694,17 @@ def combine(root, method, uid):
     note = "combined"
     if u.get("cwd"):
         head = _git(root, "rev-parse", "HEAD")
+        title = "Combine %s with the finished stories" % uid
         try:
-            _git(cwd, "merge", "-q", "-m", "Combine %s with the finished stories" % uid, head)
+            try:
+                _git(cwd, "merge", "-q", "-m", title, head)
+            except RuntimeError:
+                if not _keep_finished_notes(cwd, method):
+                    raise
+                _git(cwd, "commit", "-q", "-m", title)
             u["reviewed"] = _git(cwd, "rev-parse", "HEAD")
         except RuntimeError as e:
-            files = rs.git(cwd, "diff", "--name-only", "--diff-filter=U").splitlines()
+            files = _unmerged(cwd)
             rs.git(cwd, "merge", "--abort")
             if not files:
                 raise RuntimeError("%s cannot be combined with the finished work: %s" % (uid, e))

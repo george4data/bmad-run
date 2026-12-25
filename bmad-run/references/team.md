@@ -71,5 +71,9 @@ Without an approved schedule or without `test`, stories are built one at a time.
 - `RUN check` warns when a CLI no longer lists a named model.
 - The reviewer comes from another vendor than the builder whenever one is
   signed in. `check` warns when it is not.
-- Codex runs in its workspace sandbox and asks before leaving it.
+- Codex runs in its workspace sandbox and asks before leaving it. The sandbox
+  also protects git's folder, so a Codex builder asks for each commit, unless
+  the user's own Codex settings allow it.
+- Pushes, deploys, secrets and other human-only commands are forbidden for Codex
+  in `.codex/rules/bmad-run.rules`, even if the user's own rules allow them.
 - Permission bypass flags in `flags` are the user's choice alone. Never add them.
