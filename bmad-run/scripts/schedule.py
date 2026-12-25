@@ -80,7 +80,9 @@ def prompt(root, method, s, phase):
     if ranked:
         tail += "\n\nPriorities from the pm: `%s`." % s["turns"][ranked[-1]]["reply"]
     past = record(s)
-    if past:
+    choose = "when the human asks for it"
+    if len(past) > 1:          # one engine's record compares nothing
+        choose += ", or when the record below clearly favours one"
         tail += "\n\nRecord in this project so far:\n" + "\n".join("- " + x for x in past)
     target = os.path.join(root, where(root, method))
     wrong = problems(root, method) if os.path.exists(target) else []
@@ -90,7 +92,8 @@ def prompt(root, method, s, phase):
             "Judge from the architecture and the code that is there.\n"
             "- `stories`: exactly one entry for each id below.\n"
             "- `needs`: stories whose merged result this one cannot be built or tested without. "
-            "A missing entry breaks a build; a needless one costs parallel time.\n"
+            "A missing entry breaks a build; a needless one costs parallel time. When two "
+            "stories change the same file, decide which comes first and enter it here.\n"
             "- `touches`: the files or folders it will change, as narrow as you can. Include "
             "shared ones such as routes, migrations, lock files and settings.\n"
             "- `pods`: one to %d areas of code that can change independently. A pod is one builder "
@@ -101,9 +104,9 @@ def prompt(root, method, s, phase):
             "in `gaps`. Do not add stories.\n"
             "- `size` is S, M or L. `priority` comes from the pm.\n"
             "- A script assigns the engines. Add `\"dev\"` or `\"reviewer\"` to a pod (%s) only "
-            "when the human asked for it or the record below supports it.\n"
+            "%s.\n"
             "A script checks the file for loops, unknown ids and missing stories. Change no other "
-            "file.%s" % (target, SHAPE, MAX_LANES, ", ".join(engines.ENGINES), tail))
+            "file.%s" % (target, SHAPE, MAX_LANES, ", ".join(engines.ENGINES), choose, tail))
 
 
 def record(s):
@@ -212,7 +215,33 @@ def read(root, method):
     remarks += ["pods %s and %s own some of the same code" % (a, b)
                 for i, a in enumerate(names) for b in names[i + 1:]
                 if overlap(_names(pods[a].get("owns")), _names(pods[b].get("owns")))]
+    if not loop:
+        remarks += _unordered(stories)
     return {"pods": pods, "stories": stories, "gaps": gaps or []}, wrong, remarks
+
+
+def _unordered(stories):
+    """Stories that change the same files although neither waits for the other."""
+    before = {}
+
+    def ancestors(k):
+        if k not in before:
+            needs = [n for n in stories[k]["needs"] if n in stories]
+            before[k] = set(needs).union(*(ancestors(n) for n in needs))
+        return before[k]
+
+    left = [k for k, x in stories.items() if x["planned"] and not x["done"]]
+    pairs = [(a, b) for i, a in enumerate(left) for b in left[i + 1:]
+             if a not in ancestors(b) and b not in ancestors(a)
+             and overlap(stories[a]["touches"], stories[b]["touches"])]
+    out = []
+    while pairs:
+        most = max(left, key=lambda k: sum(k in p for p in pairs))
+        others = [b if a == most else a for a, b in pairs if most in (a, b)]
+        out.append("%s changes the same files as %s, but the plan does not say which comes first"
+                   % (most, ", ".join(others)))
+        pairs = [p for p in pairs if most not in p]
+    return out
 
 
 def problems(root, method):
@@ -416,9 +445,11 @@ def draw(root, method, s=None):
     for i, name in enumerate(list(plan["pods"]) + [None]):
         mine = [k for k, x in stories.items() if x["pod"] == name]
         if mine:
-            out.append('  subgraph p%d["%s"]' % (i, name or "no pod"))
+            out.append('  subgraph p%d["%s"]' % (i, name or "not in this plan"))
             for k in mine:
-                label = re.sub(r"[^\w .,:/()-]", " ", "%s: %s" % (k, stories[k]["title"]))[:60]
+                title = stories[k]["title"]
+                short = k.replace(title.replace(" ", "-"), "").strip("-") or k
+                label = re.sub(r"[^\w .,:/()-]", " ", "%s: %s" % (short, title))[:60]
                 out.append('    %s["%s"]:::%s' % (ident[k], label,
                                                   _state(k, stories[k], s).replace(" ", "_")))
             out.append("  end")
@@ -440,7 +471,8 @@ def draw(root, method, s=None):
         x = stories[k]
         out.append("| %s | %s | %s | %s | %s | %s | %s |" % (
             _cell(k), x["pod"] or "-", _cell(", ".join(x["needs"])) or "-",
-            next(n for n, v in SIZE.items() if v == x["size"]), x["priority"],
+            next(n for n, v in SIZE.items() if v == x["size"]) if x["planned"] else "-",
+            x["priority"] if x["planned"] else "-",
             _cell(", ".join(x["touches"])) or "-", _state(k, x, s)))
     apart = ["%s and %s" % (a, b) for i, a in enumerate(left) for b in left[i + 1:]
              if stories[a]["pod"] != stories[b]["pod"]
