@@ -58,29 +58,26 @@ In Codex, write `$bmad-run`. Running it again continues where it stopped.
 
 The CLI you start becomes the **coordinator**. A script, the **driver**, does the
 routine work: it opens panes, sends prompts, reads results and tracks every
-story. The coordinator spends tokens only on decisions.
+story. The coordinator spends tokens only on decisions. It and every agent have
+their own visible pane in one cmux workspace.
 
 ```mermaid
-flowchart LR
+flowchart TB
     accTitle: Parts of a bmad-run session
-    accDescr: You talk to the coordinator. It runs the driver script, which prompts planning agents, builders and reviewers in visible cmux panes. Their events return to the driver, which keeps the state of the run in the .bmad folder.
+    accDescr: You talk to the coordinator. It runs the driver script, which prompts planning agents, builders and reviewers, each in a visible cmux pane. Their events return to the driver, which keeps the state of the run in the .bmad folder.
     you["You"]
-    subgraph workspace["cmux workspace"]
-        coordinator["Coordinator"]
-        driver["Driver script"]
-        subgraph panes["One visible pane per agent"]
-            planners["Planning agents"]
-            builders["Builders"]
-            reviewers["Reviewers"]
-        end
-    end
     state[("Run state in .bmad/")]
+    coordinator["Coordinator"]
+    driver["Driver script"]
+    planners["Planning agents"]
+    builders["Builders"]
+    reviewers["Reviewers"]
     you <-->|Decisions| coordinator
     coordinator <-->|Commands| driver
+    state <--> driver
     driver <-->|Prompts, events| planners
     driver <-->|Prompts, events| builders
     driver <-->|Prompts, events| reviewers
-    driver --> state
 ```
 
 ## From idea to schedule
