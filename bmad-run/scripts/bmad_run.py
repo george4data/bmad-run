@@ -14,6 +14,7 @@
   approve GATE | reject GATE record a gate decision (reject reads notes on stdin)
   reply TURN                 answer an agent's question (answer on stdin)
   redo NAME | skip NAME      restart or leave out a phase or story
+  schedule                   check and redraw the delivery schedule
   message FROM TO TEXT       a note for a teammate, at once when it can be
   status                     who is doing what
   close ROLE | close --all   end sessions this run opened
@@ -152,6 +153,8 @@ def check(root):
             if not engines.has_skill(setup["engine"], skill, root):
                 line("FAIL", "%s (%s) cannot find skill %s; run BMAD's "
                      "installer again and select this CLI" % (name, setup["engine"], skill))
+    if method and not method.INDEPENDENT and int(team.get("parallel", 1)) > 1:
+        line("warn", "`parallel` is ignored on BMAD 6: stories are built one at a time")
     if "reviewer" in chosen and "dev" in chosen and \
             engines.VENDOR[chosen["reviewer"]] == engines.VENDOR[chosen["dev"]]:
         line("warn", "builder and reviewer are the same vendor")
@@ -169,7 +172,7 @@ def status(root):
         print("%-14s %-7s %-20s %s" % (name, a["engine"], pane, last))
     for unit, u in s["units"].items():
         if u.get("stage") != "done":
-            print("%-14s %s" % (unit, u.get("stage")))
+            print("%-14s %s%s" % (unit, u.get("stage"), " (pod %s)" % u["pod"] if u.get("pod") else ""))
 
 
 # --- entry ------------------------------------------------------------------
@@ -179,7 +182,7 @@ def parser():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--project", help="project root (default: found from here)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("check", "next", "start", "status"):
+    for name in ("check", "next", "start", "status", "schedule"):
         sub.add_parser(name)
     c = sub.add_parser("init")
     c.add_argument("mode", nargs="?", choices=("auto", "supervised"))
@@ -220,6 +223,9 @@ def run(a):
         init(root, a.mode, "max" if a.max else "balanced", a.layout)
     elif a.cmd == "status":
         status(root)
+    elif a.cmd == "schedule":
+        import schedule
+        show(schedule.draw(root, load_method()))
     elif a.cmd in ("next", "start", "approve", "reject", "reply", "redo", "skip"):
         import stories
         method = load_method()
@@ -231,7 +237,7 @@ def run(a):
               "reject": lambda: stories.decide(root, method, a.name, False, notes),
               "reply": lambda: stories.reply(root, a.name, notes),
               "redo": lambda: stories.redo(root, a.name, notes),
-              "skip": lambda: stories.skip(root, a.name)}[a.cmd]())
+              "skip": lambda: stories.skip(root, a.name, method)}[a.cmd]())
     elif a.cmd == "dispatch":
         prompt = sys.stdin.read()
         if not prompt.strip():

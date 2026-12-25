@@ -12,6 +12,8 @@ folder, `_bmad-output/<initiative>/`.
 | `ux` | ux (Sally) | `ux-*/` | yes |
 | `architecture` | architect (Winston) | `arch-*/` | yes |
 | `tickets` | po (Sofia) | `tickets/tickets.toml`, refined stories | yes |
+| `priorities` | pm | one reply | |
+| `schedule` | architect | `schedule.json`, shown as `.bmad/schedule.md` | yes |
 | stories | dev (Amelia), then reviewer | `<story>-result.md`, commits | per story, see below |
 
 - **No active initiative:** the user creates or chooses one with the `bmad`
@@ -19,6 +21,9 @@ folder, `_bmad-output/<initiative>/`.
 - No user interface: `RUN skip ux`. An idea that needs no discussion:
   `RUN skip views` and `RUN skip direction`.
 - BMAD's `tickets.py` decides which stories are ready, so dependencies are kept.
+- The schedule adds what tickets do not record: the pod for each story, the files
+  it changes, and which stories must not overlap. It is made once, for three or
+  more open stories; `RUN skip schedule` leaves it out.
 - Amelia runs in `auto` mode with her own review turned off, because the
   reviewer from another vendor does it. She stops at `built`. The driver marks a
   ticket `done` only after the review is approved.

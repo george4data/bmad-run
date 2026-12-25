@@ -47,11 +47,16 @@ def role_of(name):
 
 
 def candidates(team, name):
-    """The role's own setup, then its fallbacks."""
+    """The setup of this pod member or role, then the role's fallbacks."""
     cfg = team["roles"].get(role_of(name))
     if not cfg:
         raise RuntimeError("no role %r in .bmad/team.json" % role_of(name))
-    return [cfg] + list(cfg.get("fallback") or [])
+    options = [cfg] + list(cfg.get("fallback") or [])
+    mine = (team.get("pods") or {}).get(name.partition(":")[2], {}).get(role_of(name))
+    if isinstance(mine, str):
+        mine = next((c for c in options if c["engine"] == mine),
+                    {"engine": mine, "model": "strong", "effort": "high"})
+    return [mine] + [c for c in options if c != mine] if mine else options
 
 
 def choose(team, name, avoid_vendor=None, skip=()):

@@ -21,6 +21,7 @@ class FakeMethod:
     def __init__(self, todo, planning=False):
         self.todo, self.planning, self.done, self.resets = todo, planning, [], []
         self.INDEPENDENT = False
+        self.listed = []       # stories BMAD lists; three or more bring up the schedule
 
     def phases(self, root, s):
         return (common.idea_phases("analyst") + [
@@ -35,6 +36,9 @@ class FakeMethod:
 
     def units(self, root, s):
         return [dict({"title": "t"}, **u) for u in self.todo if u["id"] not in self.done]
+
+    def stories(self, root):
+        return [dict({"title": "t", "after": []}, **x, done=x["id"] in self.done) for x in self.listed]
 
     def phase_prompt(self, root, s, ph, role, engine):
         return "phase " + ph["id"]
@@ -61,7 +65,9 @@ class FakeMethod:
         return []
 
 
-class Pipeline(unittest.TestCase):
+class Scripted:
+    """A project with real git, and agents that do what the test says."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -159,6 +165,9 @@ class Pipeline(unittest.TestCase):
 
     # --- stories ---
 
+
+
+class Pipeline(Scripted, unittest.TestCase):
     def test_story_goes_from_build_to_done(self):
         m = FakeMethod([{"id": "1-1"}, {"id": "1-2"}])
         self.start(m)
@@ -344,6 +353,7 @@ class Pipeline(unittest.TestCase):
         self.git("commit", "-q", "-m", "bmad")
         self.team({"parallel": 2})
         m = FakeMethod([{"id": "1.1"}, {"id": "1.2"}, {"id": "1.3"}])
+        m.INDEPENDENT = True
         self.start(m)
         one, two = self.sent
         self.assertEqual({one["agent"], two["agent"]}, {"dev:1.1", "dev:1.2"})
@@ -366,6 +376,7 @@ class Pipeline(unittest.TestCase):
         self.git("commit", "-q", "-m", "bmad")
         self.team({"parallel": 2})
         m = FakeMethod([{"id": "1.1"}])
+        m.INDEPENDENT = True
         self.start(m)
         self.commit("theirs\n", self.sent[-1]["cwd"])
         self.commit("ours\n")
@@ -435,6 +446,164 @@ class Pipeline(unittest.TestCase):
         with rs.edit(self.root) as s:
             s["mode"] = "auto"
         self.assertEqual(self.start(m)["attention"][0]["decided_by"], "you")
+
+
+def row(pod, touches, needs=(), size="M", priority=2):
+    return {"pod": pod, "touches": [touches], "needs": list(needs), "size": size, "priority": priority}
+
+
+class Pods(Scripted, unittest.TestCase):
+    """The schedule, from the pm's priorities to stories built by their own pods."""
+
+    PLAN = {"pods": {"api": {"owns": ["api/**"]}, "ui": {"owns": ["web/**"]}},
+            "stories": {"a": row("api", "api/a/**"), "b": row("ui", "web/b/**", ["a"]),
+                        "c": row("api", "api/c/**"), "d": row("ui", "web/d/**", priority=1)}}
+
+    def project(self, independent=False):
+        ids = [{"id": i} for i in "abcd"]
+        m = FakeMethod(ids)
+        m.listed, m.INDEPENDENT = ids, independent
+        return m
+
+    def plan(self, plan=None):
+        self.write("out/schedule.json", rs.json.dumps(plan or self.PLAN))
+
+    def approved(self, m, plan=None):
+        self.plan(plan)
+        self.assertEqual(self.start(m)["attention"][0]["gate"], "schedule")
+        stories.decide(self.root, m, "schedule", True)
+        return self.start(m)
+
+    def one(self, m):
+        """Build and approve the story that is running."""
+        self.finish("done")
+        self.start(m)
+        self.finish("approve")
+        return self.start(m)
+
+    def test_planned_checked_and_approved(self):
+        m = self.project()
+        self.start(m)
+        self.assertEqual((self.sent[-1]["agent"], "Rank" in self.sent[-1]["prompt"]), ("pm", True))
+        self.finish()
+        self.start(m)
+        self.assertEqual(self.sent[-1]["agent"], "architect")
+        self.assertIn(self.sent[0]["reply"], self.sent[-1]["prompt"])
+        broken = rs.json.loads(rs.json.dumps(self.PLAN))
+        broken["stories"]["a"]["needs"] = ["b"]
+        self.plan(broken)
+        self.finish()
+        self.assertEqual(self.start(m)["attention"], [])     # the script sends it back by itself
+        self.assertIn("loop: ", self.sent[-1]["prompt"])
+        self.plan()
+        self.finish()
+        gate = self.start(m)["attention"][0]
+        self.assertEqual((gate["gate"], gate["decided_by"]), ("schedule", "human"))
+        with open(gate["artifact"]) as f:
+            self.assertIn("```mermaid", f.read())
+        stories.decide(self.root, m, "schedule", True)
+        self.assertEqual(rs.team(self.root)["pods"], {"api": {"dev": "claude", "reviewer": "codex"},
+                                                      "ui": {"dev": "codex", "reviewer": "agy"}})
+
+    def test_a_file_that_stays_wrong_goes_to_the_coordinator(self):
+        m = self.project()
+        self.start(m)
+        self.finish()
+        self.start(m)
+        self.write("out/schedule.json", "{")
+        for _ in range(3):
+            self.finish()
+            out = self.start(m)
+        self.assertEqual(out["attention"][0]["do"], "decide")
+        self.assertEqual(len(self.sent), 4)
+        with self.assertRaises(RuntimeError):
+            stories.decide(self.root, m, "schedule", True)
+
+    def test_stories_go_to_their_pod_in_the_planned_order(self):
+        m = self.project()
+        self.approved(m)
+        for _ in "abcd":
+            self.one(m)
+        built = [(t["unit"], t["agent"], t["engine"]) for t in self.sent if t["kind"] == "artifact"]
+        self.assertEqual(built, [("d", "dev:ui", "codex"), ("a", "dev:api", "claude"),
+                                 ("b", "dev:ui", "codex"), ("c", "dev:api", "claude")])
+        checked = [(t["unit"], t["agent"], t["engine"]) for t in self.sent if t["kind"] == "review"]
+        self.assertEqual(checked[:2], [("d", "reviewer:ui", "agy"), ("a", "reviewer:api", "codex")])
+        self.assertIn("`ui` pod", self.sent[0]["prompt"])
+        with open(rs.path(self.root, "schedule.md")) as f:
+            self.assertEqual(f.read().count(":::done"), 4)
+
+    def test_the_user_can_change_a_pod(self):
+        m = self.project()
+        self.plan()
+        self.start(m)
+        stories.decide(self.root, m, "schedule", True)
+        team = rs.team(self.root)
+        team["pods"]["ui"] = {"dev": "claude", "reviewer": {"engine": "codex", "model": "x", "effort": "max"}}
+        rs.write(rs.path(self.root, "team.json"), rs.json.dumps(team))
+        self.start(m)
+        self.assertEqual(self.sent[-1]["engine"], "claude")
+        self.assertEqual(self.opened[-1], ("reviewer:ui", "codex"))
+        self.assertEqual(turns.choose(team, "reviewer:ui")["effort"], "max")
+
+    def test_bmad_6_never_builds_two_at_once(self):
+        self.team({"parallel": 3})
+        self.approved(self.project())
+        self.assertEqual([t["unit"] for t in self.sent], ["d"])
+
+    def test_two_lanes_take_two_pods(self):
+        self.write("_bmad/x", "x")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "bmad")
+        self.team({"parallel": 3})
+        self.approved(self.project(independent=True))
+        self.assertEqual([(t["unit"], t["agent"]) for t in self.sent],
+                         [("d", "dev:ui"), ("a", "dev:api")])    # c: same pod as a
+
+    def test_a_stuck_story_holds_up_only_what_needs_it(self):
+        m = self.project()
+        self.approved(m)
+        self.one(m)                                              # d is done, a is running
+        for n in range(3):
+            self.write("api/a%d.py" % n, "half finished")
+            self.git("add", "-A")
+            self.git("commit", "-q", "-m", "try %d" % n)
+            self.finish("blocked")
+            out = self.start(m)
+        self.assertEqual(self.sent[-1]["unit"], "c")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "api")))
+        self.assertIn("bmad-run/attempt-a-3", self.git("branch"))
+        self.write("api/c.py", "good")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        out = self.one(m)
+        self.assertEqual([x["unit"] for x in out["attention"] if x.get("unit")], ["a"])
+        stories.redo(self.root, "a", "use the other table")
+        self.start(m)
+        self.assertEqual(self.sent[-1]["unit"], "a")
+        self.assertTrue(os.path.exists(os.path.join(self.root, "api/c.py")))   # c's work stays
+        self.assertIn("attempt-a-3", self.sent[-1]["prompt"])
+
+    def test_waiting_for_a_skipped_story_is_reported(self):
+        m = self.project()
+        self.approved(m)
+        self.one(m)
+        self.finish("done")
+        stories.skip(self.root, "a", m)
+        self.start(m)
+        out = self.one(m)
+        self.assertIn("b waits for a", out["attention"][0]["why"])
+        stories.skip(self.root, "b", m)
+        self.assertEqual(self.start(m)["attention"], [{"do": "finished"}])
+
+    def test_small_or_running_projects_are_not_asked_for_a_schedule(self):
+        m = self.project()
+        m.listed = m.listed[:2]
+        self.start(m)
+        self.assertEqual(self.sent[-1]["unit"], "a")
+        m.listed = m.todo
+        self.assertEqual(self.start(m)["attention"], [])
+        self.assertNotIn("schedule", rs.load(self.root)["phases"])
 
 
 if __name__ == "__main__":

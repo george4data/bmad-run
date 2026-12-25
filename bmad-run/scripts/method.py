@@ -124,6 +124,25 @@ def units(root, s):
     return out
 
 
+def stories(root):
+    """Every ticket with the order BMAD already records, as `<epic>.<id>` references."""
+    rows = [t for t in tickets(root, "status")["tickets"] if t["state"] != "dropped"]
+    known, epics = {t["ref"] for t in rows}, {}
+    for t in rows:
+        epics.setdefault(t["epic"], []).append(t["ref"])
+    out = []
+    for t in rows:
+        after = []
+        for a in t["after"] + t.get("gated_by", []):
+            if a in epics:                         # the whole epic comes first
+                after += epics[a]
+            else:                                  # a bare number is a sibling
+                after.append("%s.%s" % (t["ref"].rsplit(".", 1)[0], a) if isinstance(a, int) else a)
+        out.append({"id": t["ref"], "title": t["title"], "done": t["state"] == "done",
+                    "after": [a for a in dict.fromkeys(after) if a in known]})
+    return out
+
+
 def build_prompt(root, uid, u, engine, job):
     task = ("auto. Build ticket %s and nothing else. workflow.interactive=false "
             "workflow.orchestrator=false workflow.review=none workflow.commit=local. "

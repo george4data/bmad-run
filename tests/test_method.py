@@ -121,6 +121,21 @@ class RealScripts(Project, unittest.TestCase):
         self.assertEqual([(u["id"], u["spec_checkpoint"], u["done_checkpoint"]) for u in units],
                          [("1.1", False, False), ("1.3", True, True)])
 
+    def test_schedule_gets_bmads_own_order(self):
+        self.write(HOME + "/tickets/tickets.toml", FILES[HOME + "/tickets/tickets.toml"].replace(
+            "next_id = 2", "next_id = 3") + '[[epic]]\nid = 2\nslug = "epic-pay"\ntitle = "Pay"\n'
+            'description = "d"\nafter = [{ epic = "epic-cart", needs = "a cart" }]\n')
+        pay = HOME + "/tickets/epic-pay"
+        self.write(pay + "/epic-pay.md", '---\ntype: epic\ntitle: "Pay"\nparent: initiative-shop\n'
+                   'after: [epic-cart]\n---\n# Pay\n## Requirements\n- E02-REQ-01: x\n')
+        entry = '[[entry]]\nid = %d\ntype = "story"\ntitle = "t"\ndescription = "d"\n%s'
+        self.write(pay + "/tickets/tickets.toml", "next_id = 3\n" + entry % (1, "")
+                   + entry % (2, 'after = [1, "1.2"]\n'))
+        got = {x["id"]: x["after"] for x in method.stories(self.root)}
+        cart = ["1.1", "1.2", "1.3", "1.4"]
+        self.assertEqual((got["1.1"], got["1.2"], got["2.1"]), ([], ["1.1"], cart))
+        self.assertEqual(sorted(got["2.2"]), cart + ["2.1"])
+
     def test_ticket_from_build_to_done(self):
         turn = self.turn("1.1")
         self.assertIsNone(method.build_result(self.root, turn))

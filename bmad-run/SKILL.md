@@ -74,5 +74,8 @@ Read `references/method.md` for the phases and commands of this BMAD version.
 - When one agent's decision affects another's work, pass it on with
   `RUN message <from> <to> "<text>"`. A working Claude Code agent gets it at
   once, others with their next prompt.
+- After planning, the architect writes a delivery schedule: a graph of the stories,
+  and pods of one builder and one reviewer that own an area of the code. The
+  script checks it and follows it. `RUN schedule` redraws it.
 - `RUN status` shows who is doing what. When the run is over, offer
   `RUN close --all`.
