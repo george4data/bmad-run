@@ -145,6 +145,9 @@ def review_prompt(uid, u, again, lenses, extra=""):
     if u.get("scope"):
         extra += "\n- Planned changes: %s. Report a change elsewhere only if it is unnecessary " \
             "or can break another team's work." % ", ".join("`%s`" % x for x in u["scope"])
+    if u.get("cwd"):
+        extra += "\n- Other pods work in their own copies. Joining the work and testing the result " \
+            "is a later step, so do not look at their copies or report conflicts with them."
     return ("Review story %s: %s. You did not write it.\n"
             "- The change: %s in this folder.\n"
             "- What it must do: `%s`.\n%s\n%s\n"

@@ -1,6 +1,7 @@
 """Installer, project hooks, and the Codex side of the permission guard."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -83,6 +84,35 @@ class CodexGuard(unittest.TestCase):
                 ("PreToolUse", 'cmux send "$(rm -rf /)"', "deny"),
                 ("PermissionRequest", "git push --force", "deny")):
             self.assertEqual(self.decide(event, command), want, (event, command))
+
+
+class CodexRules(unittest.TestCase):
+    """A personal `allow git push` must not reach the agents of a run."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        subprocess.run(["bash", os.path.join(SKILL, "scripts/setup_project_hooks.sh"), tmp.name],
+                       check=True, stdout=subprocess.DEVNULL)
+        self.rules = os.path.join(tmp.name, ".codex/rules/bmad-run.rules")
+        self.personal = os.path.join(tmp.name, "personal.rules")
+        with open(self.personal, "w") as f:
+            f.write('prefix_rule(pattern=["git"], decision="allow")\n')
+
+    def test_human_only_commands_are_listed(self):
+        with open(self.rules) as f:
+            text = f.read()
+        for command in ('["git", "push"]', '["npm", "publish"]', '["sudo"]', '["terraform", "apply"]'):
+            self.assertIn("pattern=%s, decision=\"forbidden\"" % command, text)
+        self.assertNotIn('["rmdir"]', text)
+
+    @unittest.skipUnless(shutil.which("codex"), "codex is not installed")
+    def test_codex_puts_them_above_personal_rules(self):
+        for command, want in (("git push origin main", "forbidden"), ("git reset --hard", "forbidden"),
+                              ("git commit -m x", "allow")):
+            out = subprocess.run(["codex", "execpolicy", "check", "--rules", self.personal, "--rules",
+                                  self.rules, *command.split()], stdout=subprocess.PIPE, text=True).stdout
+            self.assertEqual(json.loads(out)["decision"], want, command)
 
 
 class Docs(unittest.TestCase):
