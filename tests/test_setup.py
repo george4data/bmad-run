@@ -46,6 +46,8 @@ class Install(unittest.TestCase):
         self.assertIn("Bash(uv run _bmad/scripts/:*)", rules["allow"])
         self.assertIn("Bash(git push:*)", rules["ask"])
         self.assertIn("Bash(sudo:*)", rules["deny"])
+        self.assertNotIn("Bash(git branch:*)", rules["ask"])
+        self.assertIn("Bash(git branch -D:*)", rules["ask"])
 
     def test_codex_hooks_keep_the_users_own(self):
         os.makedirs(os.path.join(self.dir, ".codex"))
