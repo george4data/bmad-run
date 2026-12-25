@@ -82,6 +82,15 @@ def only_waiter(root):
         yield
 
 
+@contextlib.contextmanager
+def one_at_a_time(root):
+    """`start` from the waiter and from the coordinator must not overlap."""
+    os.makedirs(path(root), exist_ok=True)
+    with open(path(root, "start.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def team(root):
     try:
         with open(path(root, "team.json")) as f:

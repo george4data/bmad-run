@@ -210,6 +210,9 @@ ONCE = re.compile(r"^(yes|yes, proceed|yes, run it|yes, allow once|allow once|al
 NO = re.compile(r"^(no|deny|reject|cancel)\b", re.I)
 
 
+# "Approve only if you trust it" also appears in ordinary command warnings.
+TRUST_QUESTION = re.compile(r"trust (this|the) (folder|directory|workspace|project|files)|"
+                            r"do you trust", re.I)
 BORDER = re.compile(r"^\s*[╭┌]?[─━═]{20,}")
 
 
@@ -267,8 +270,9 @@ def parse_dialog(text):
             continue
         body = _dialog_body(lines, block[0][0])
         question = "\n".join(body)
-        kind = "trust" if re.search(r"\btrust\b", question + options[0]["text"]
-                                    + options[1]["text"], re.I) else "permission"
+        trust = any(re.search(r"\btrust\b", o["text"], re.I) for o in options) \
+            or TRUST_QUESTION.search(question)
+        kind = "trust" if trust else "permission"
         return {"kind": kind, "question": question, "options": options}
     return None
 

@@ -82,6 +82,10 @@ class Dialogs(unittest.TestCase):
         for text in (CLAUDE_TRUST, CODEX_TRUST):
             self.assertEqual(bmux.parse_dialog(text)["kind"], "trust")
 
+    def test_a_warning_about_trust_is_a_permission_question(self):
+        d = bmux.parse_dialog(CLAUDE % "cd x; git status\n Approve only if you\n trust it.")
+        self.assertEqual(d["kind"], "permission")
+
     def test_prose_is_not_a_dialog(self):
         self.assertIsNone(bmux.parse_dialog(PROSE))
         self.assertIsNone(bmux.parse_dialog("❯ \n  ? for shortcuts"))
@@ -93,6 +97,11 @@ class Dialogs(unittest.TestCase):
 
 
 class Triggers(unittest.TestCase):
+    def test_a_long_command_shows_both_ends(self):
+        text = turns.shorten("start " + "x" * 5000 + " end")
+        self.assertTrue(text.startswith("start") and text.endswith("end"))
+        self.assertIn("left out", text)
+
     def test_consequential(self):
         for cmd in ("git push origin main", "terraform\n  apply", "git pu\nsh origin",
                     "cd x && sudo ls", "rm -rf build"):
@@ -160,7 +169,7 @@ class FakeCmux:
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
         os.environ.update(PATH=bindir + ":" + saved["PATH"], FAKE_CMUX=self.dir,
                           CMUX_WORKSPACE_ID="W", CMUX_SURFACE_ID="S0")
-        for name, value in (("QUIET", 1.2), ("SETTLE", 0.1), ("POLL", 0.3)):
+        for name, value in (("QUIET", 1.2), ("SETTLE", 0.1), ("POLL", 0.3), ("ACK", 1)):
             old = getattr(turns, name)
             setattr(turns, name, value)
             self.addCleanup(setattr, turns, name, old)
@@ -220,6 +229,26 @@ class Waiting(FakeCmux, unittest.TestCase):
         turns.wait(self.root, 5)
         self.assertGreater(time.monotonic() - t0, 1.0)
 
+    def test_events_are_acted_on_without_waiting_for_the_poll(self):
+        turns.POLL, turns.QUIET = 60, 60   # restored by the clean-up in setUp
+        for name, write in (("Stop", lambda t: self.reply(t, "STATUS: done\nx")),
+                            ("PermissionRequest", lambda t: self.put("screen", CLAUDE % "touch x"))):
+            with self.subTest(name=name):
+                self.put("screen", "working\n")
+                t = self.send()
+                at = []
+
+                def act():
+                    at.append(time.monotonic())
+                    self.event(int(t["after"]) + 40, name)
+                    time.sleep(0.4)            # the event comes before its effect
+                    write(t)
+                timer = threading.Timer(0.8, act)
+                timer.start()
+                self.assertTrue(turns.wait(self.root, 20))
+                self.assertLess(time.monotonic() - at[0], 1.5)
+                self.put("seq", str(t["after"] + 50))
+
     def test_timeout_without_any_event(self):
         self.animate(3)
         self.send()
@@ -265,7 +294,7 @@ class Dialog(FakeCmux, unittest.TestCase):
     def test_dialog_is_reported_and_answered_once(self):
         t = self.send()
         self.put("screen", CLAUDE % "touch x")
-        self.event(101, "PermissionRequest")
+        self.event(150, "PermissionRequest")
         self.assertEqual(turns.wait(self.root, 5)[0]["state"], "dialog")
         self.assertEqual(turns.answer(self.root, t["id"], "once"), "Yes")
         self.assertEqual(self.calls()[-1][-2:], ["--force", "enter"])
@@ -297,6 +326,24 @@ class Dialog(FakeCmux, unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "password"):
             self.send()
         self.assertFalse([c for c in self.calls() if "paste" in c])
+
+    def test_receipt_is_recorded_and_never_resent(self):
+        self.assertIsNotNone(self.send()["received"])
+        turns.close_agent(self.root, "dev")
+        with rs.edit(self.root) as s:
+            s["agents"]["dev"] = {"surface": "S1", "engine": "claude"}
+        self.put("deaf", "")
+        self.assertIsNone(self.send()["received"])
+        self.assertEqual(len([c for c in self.calls() if "paste" in c]), 2)
+
+    def test_busy_claude_gets_a_note_at_once(self):
+        self.send()
+        self.assertEqual(turns.message(self.root, "architect", "dev", "use the queue"), "now")
+        self.assertIn("message", self.calls()[-1])
+        self.assertEqual(rs.load(self.root)["notes"], {})
+        with rs.edit(self.root) as s:
+            s["agents"]["dev"]["engine"] = "codex"
+        self.assertEqual(turns.message(self.root, "pm", "dev", "x"), "with the next prompt")
 
     def test_notes_arrive_with_the_next_prompt(self):
         turns.message(self.root, "architect", "dev", "use the queue")

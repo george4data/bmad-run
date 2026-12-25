@@ -80,6 +80,8 @@ class Pipeline(unittest.TestCase):
             engines._cache["status", engine] = "ready" if engine != "grok" else "logged-out"
         self.patch(turns, "dispatch", self.dispatch)
         self.patch(turns, "close_agent", self.close_agent)
+        self.opened = []
+        self.patch(turns, "open_agent", self.open_agent)
         self.patch(turns, "nudge", lambda root, tid: self.sent.append({"nudge": tid}))
         self.addCleanup(engines._cache.clear)
 
@@ -122,6 +124,21 @@ class Pipeline(unittest.TestCase):
         self.sent.append(dict(t, prompt=prompt, setup=setup, fresh=fresh, readonly=readonly))
         return t
 
+    def open_agent(self, root, name, setup=None, cwd=None):
+        self.opened.append((name, setup["engine"]))
+        with rs.edit(root) as s:
+            s["agents"][name] = dict(setup, surface=name, fresh=True)
+
+    def scripted(self, *states):
+        """Replace the waiter: each call finishes the running turn with the next state."""
+        states = list(states)
+
+        def wait(root, timeout, method=None):
+            self.finish(states.pop(0))
+            t = self.sent[-1]
+            return [{"turn": t["id"], "state": rs.load(root)["turns"][t["id"]]["state"]}]
+        self.patch(turns, "wait", wait)
+
     def close_agent(self, root, name):
         self.closed.append(name)
         with rs.edit(root) as s:
@@ -159,6 +176,36 @@ class Pipeline(unittest.TestCase):
         self.assertIn("1-1: done", out["started"])
         self.assertEqual((self.sent[-1]["unit"], self.sent[-1]["fresh"]), ("1-2", True))
         self.assertEqual(out["then"], "wait")
+
+    def test_handoffs_do_not_need_the_coordinator(self):
+        m = FakeMethod([{"id": "1-1"}, {"id": "1-2", "done_checkpoint": True}])
+        self.scripted("done", "changes", "done", "approve", "done", "approve")
+        self.start(m)
+        reports, started, attention = stories.follow(self.root, m, 60)
+        self.assertEqual(reports, [])
+        self.assertEqual([t["agent"] for t in self.sent],
+                         ["dev", "reviewer", "dev", "reviewer", "dev", "reviewer"])
+        self.assertEqual(m.done, ["1-1"])
+        self.assertEqual([a["gate"] for a in attention], ["done:1-2"])
+        self.assertIn("1-1: done", started)
+
+    def test_coordinator_is_woken_for_a_dialog_or_its_own_question(self):
+        m = FakeMethod([{"id": "1-1"}])
+        self.scripted("dialog")
+        self.start(m)
+        self.assertEqual(stories.follow(self.root, m, 60)[0][0]["state"], "dialog")
+        turns.dispatch(self.root, "pm", "what about pricing?")
+        self.scripted("done")
+        self.assertEqual(len(stories.follow(self.root, m, 60)[0]), 1)
+
+    def test_reviewer_opens_while_the_builder_works(self):
+        m = FakeMethod([{"id": "1-1"}])
+        self.start(m)
+        self.assertEqual(self.opened, [("reviewer", "codex")])
+        self.finish()
+        self.start(m)
+        self.assertEqual(len(self.opened), 1)
+        self.assertIsNone(self.sent[-1]["setup"])
 
     def test_changes_go_to_the_same_builder_and_reviewer(self):
         m = FakeMethod([{"id": "1-1"}])

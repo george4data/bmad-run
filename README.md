@@ -32,8 +32,11 @@ routine work, so the coordinator spends tokens only on decisions:
 When a story is blocked, it goes to another vendor or a higher effort. The same
 attempt is never repeated. The failed work stays on its own branch.
 
-Results are read from files, not from the screen. Waiting uses cmux events, with
-a check of the screen as a fallback, and one waiter covers all agents.
+Agents hand over to each other on cmux events, not on a timer. When a builder
+stops, its result is read from a file and the reviewer, whose pane is already
+open, gets the work at once. The coordinator is woken only for a decision. A
+check every few seconds is the safety net for a lost event or a CLI without
+hooks.
 
 ## Requirements
 
