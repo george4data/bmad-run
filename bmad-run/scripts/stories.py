@@ -244,8 +244,32 @@ def next_step(root, method):
     return advance(root, method)
 
 
+def follow(root, method, timeout, now=time.monotonic):
+    """Wait, and hand work from agent to agent until someone must decide.
+
+    Returns (reports, started, attention). Build to review to fix to done needs
+    no judgement, so it does not go through the coordinator.
+    """
+    end, started = now() + timeout, []
+    while True:
+        reports = turns.wait(root, max(0, end - now()), method)
+        s = rs.load(root)
+        if not reports or any(r["state"] in ("dialog", "secret") or not _is_current(s, r["turn"])
+                              for r in reports):
+            return reports, started, []
+        out = start(root, method)
+        started += out["started"]
+        if out["attention"] or "then" not in out:
+            return [], started, out["attention"]
+
+
 def start(root, method):
     """Start everything that needs no decision; return what does."""
+    with rs.one_at_a_time(root):
+        return _start(root, method)
+
+
+def _start(root, method):
     started, attention, failed = [], [], 0
     for _ in range(4):  # finishing a story frees the next one
         steps = advance(root, method)
@@ -313,6 +337,21 @@ def _start_phase_role(root, method, step):
     return "%s: %s on %s (%s)" % (ph["id"], name, t["engine"], t["id"])
 
 
+def _warm_reviewer(root, team, uid, u, suffix, cwd):
+    """Open the reviewer's session while the builder works, so review starts at once.
+
+    It also brings up a sign-in or trust question early. It costs no tokens.
+    """
+    s, name = rs.load(root), "reviewer" + suffix
+    try:
+        setup = turns.choose(team, name, engines.VENDOR[u["engine"]], _resting(s))
+        if _if_changed(s, name, setup) or s["agents"][name]["surface"] not in turns.bmux.surfaces():
+            turns.open_agent(root, name, setup, cwd)
+    except RuntimeError as e:
+        return " (reviewer not ready: %s)" % e
+    return ""
+
+
 def _if_changed(s, name, setup):
     """The setup, unless the agent's open and unused session already has it."""
     a = s["agents"].get(name)
@@ -360,7 +399,8 @@ def _start_unit(root, method, step):
             if k in u:
                 st["units"][uid][k] = u[k]
         st["units"][uid].update(change, turn=t["id"])
-    return "%s: %s by %s (%s)" % (uid, job, t["engine"], t["id"])
+    note = _warm_reviewer(root, team, uid, t, suffix, cwd) if job == "build" else ""
+    return "%s: %s by %s (%s)%s" % (uid, job, t["engine"], t["id"], note)
 
 
 # --- git --------------------------------------------------------------------

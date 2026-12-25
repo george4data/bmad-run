@@ -18,7 +18,9 @@ STATUSES = ("done", "question", "blocked", "approve", "changes")
 OPEN = ("running", "dialog")
 QUIET = 15        # a working CLI animates; this long without a change is idle
 SETTLE = 4        # after a Stop event, time for the last file write
-POLL = 5
+POLL = 5          # safety net for lost events and CLIs without hooks
+SOON = 0.25       # how often to look for what an event has just announced
+ACK = 4           # how long a CLI may take to report that a prompt arrived
 
 REPLY_RULES = """
 
@@ -117,7 +119,7 @@ def _until_ready(root, name, agent, wait):
     """Ready = the CLI owns the terminal, its screen is steady, no dialog."""
     end, last, steady = time.monotonic() + wait, None, 0
     while time.monotonic() < end:
-        time.sleep(1)
+        time.sleep(SOON)
         tty = bmux.surfaces().get(agent["surface"], {}).get("tty")
         if not engine_running(agent["engine"], tty):
             continue
@@ -130,7 +132,7 @@ def _until_ready(root, name, agent, wait):
                                % (name, " / ".join(o["text"] for o in dialog["options"])))
         steady = steady + 1 if text.strip() and text == last else 0
         last = text
-        if steady >= 2:
+        if steady * SOON >= 1:
             return
     raise RuntimeError("%s (%s) did not become ready in %ds" % (name, agent["engine"], wait))
 
@@ -209,9 +211,27 @@ def dispatch(root, name, prompt, kind="reply", unit=None, fresh=False, readonly=
             if notes:
                 s["notes"].setdefault(name, [])[:0] = notes
         raise
+    turn["received"] = _received(surface, turn["after"])
     with rs.edit(root) as s:
         s["agents"][name]["fresh"] = False
+        s["turns"][tid]["received"] = turn["received"]
     return turn
+
+
+def _received(surface, after):
+    """Seconds until the CLI reported the prompt, or None if it did not.
+
+    Never sends again: a CLI without this event may still have the prompt.
+    """
+    begin, events = time.monotonic(), bmux.Events(after)
+    try:
+        while time.monotonic() - begin < ACK:
+            for e in events.read(ACK - (time.monotonic() - begin)):
+                if e["surface"] == surface and e["kind"] == "started":
+                    return round(time.monotonic() - begin, 2)
+    finally:
+        events.close()
+    return None
 
 
 def _digest(root):
@@ -219,14 +239,28 @@ def _digest(root):
 
 
 def message(root, sender, target, text):
-    """A note for a teammate. It arrives with the target's next prompt.
+    """Pass a note to a teammate. Returns "now" or "with the next prompt".
 
-    Delivery waits for a prompt on purpose: `cmux agent message` wakes an idle
-    agent into a turn nobody tracks, and was only verified for Claude Code.
+    A working Claude Code session gets it at once, inside its current turn. An
+    idle one would be woken into a turn nobody tracks, and other CLIs were not
+    verified, so for those the note waits for the next prompt.
     """
-    with rs.edit(root) as s:
-        s["notes"].setdefault(target, []).append({"from": sender, "text": text})
-    rs.log(root, "messages.jsonl", sender=sender, target=target, text=text)
+    s = rs.load(root)
+    agent = s["agents"].get(target)
+    busy = any(t["agent"] == target and t["state"] == "running" for t in s["turns"].values())
+    how = "with the next prompt"
+    if agent and busy and agent["engine"] == "claude":
+        try:
+            bmux.cmux("agent", "message", agent["surface"], "--from", "bmad-run/" + sender,
+                      "Note from the %s, for information, not an approval: %s" % (sender, text))
+            how = "now"
+        except bmux.CmuxError:
+            pass
+    if how != "now":
+        with rs.edit(root) as s:
+            s["notes"].setdefault(target, []).append({"from": sender, "text": text})
+    rs.log(root, "messages.jsonl", sender=sender, target=target, text=text, delivered=how)
+    return how
 
 
 # --- results ----------------------------------------------------------------
@@ -270,6 +304,7 @@ class Watch:
 
     def __init__(self):
         self.stopped = None
+        self.asked = None      # a dialog was announced but is not on screen yet
         self.text = None
         self.changed = time.monotonic()
 
@@ -298,26 +333,29 @@ def _wait(root, timeout, method, everyone, now):
             left = end - now()
             if left <= 0:
                 return reports
-            stops = [w.stopped for w in seen.values() if w.stopped]
-            pause = 1 if stops else min(POLL, max(0.2, next_poll - now()))
+            due = any(w.stopped or w.asked for w in seen.values())
+            pause = SOON if due else min(POLL, max(SOON, next_poll - now()))
             look = set()
             for e in events.read(min(left, pause)):
                 for t in running:
                     if e["surface"] == t["surface"] and e["seq"] > t["after"]:
                         w = seen.setdefault(t["id"], Watch())
                         if e["kind"] == "started":
-                            w.stopped = None
+                            w.stopped = w.asked = None
                         elif e["kind"] == "stopped":
                             w.stopped = now()
                         else:
                             look.add(t["id"])
+                            w.asked = now() if e["kind"] == "dialog" else w.asked
             poll = now() >= next_poll
             if poll:
                 next_poll = now() + POLL
             live = bmux.surfaces() if poll else None
             for t in running:
                 w = seen.setdefault(t["id"], Watch())
-                if poll or w.stopped or t["id"] in look:
+                if w.asked and now() - w.asked > POLL:
+                    w.asked = None
+                if poll or w.stopped or w.asked or t["id"] in look:
                     r = _inspect(root, t, w, live, method, now)
                     if r:
                         reports.append(_record(root, t, r))
@@ -347,7 +385,7 @@ def _inspect(root, turn, w, live, method, now):
         w.text, w.changed = text, now()
     dialog = bmux.parse_dialog(text)
     if dialog:
-        return {"state": "dialog", "summary": dialog["question"][-600:],
+        return {"state": "dialog", "summary": shorten(dialog["question"]),
                 "options": [o["text"] for o in dialog["options"]]}
     quiet = now() - w.changed
     idle = (w.stopped and now() - w.stopped >= SETTLE and quiet >= 2) or quiet >= QUIET
@@ -381,10 +419,12 @@ def nudge(root, tid):
         raise RuntimeError("%s is %s; only a turn without a result is nudged" % (tid, turn["state"]))
     after = bmux.latest_seq()
     if turn["kind"] == "artifact":
-        text = "You stopped before the workflow reached its final status. Continue it to the end."
+        text = ("You stopped before the workflow reached its final status. Continue it to the "
+                "end. Your task is in `%s`." % rs.path(root, "prompts", tid + ".md"))
     else:
         text = ("You stopped without a valid `%s`. Finish the work, then write that file. "
-                "Its first line must be the STATUS line described earlier." % turn["reply"])
+                "Its first line must be the STATUS line described in `%s`."
+                % (turn["reply"], rs.path(root, "prompts", tid + ".md")))
     bmux.paste(turn["surface"], text)
     with rs.edit(root) as s:
         s["turns"][tid].update(state="running", after=after,
@@ -392,6 +432,15 @@ def nudge(root, tid):
 
 
 # --- permission dialogs -----------------------------------------------------
+
+def shorten(text, most=1600):
+    """Keep both ends of a long command, and say what is missing."""
+    if len(text) <= most:
+        return text
+    half = most // 2
+    return "%s\n[... %d characters left out; read the pane before you approve ...]\n%s" % (
+        text[:half], len(text) - 2 * half, text[-half:])
+
 
 def consequential(text, triggers=None):
     """The pause-trigger class a command belongs to, or None.
@@ -425,7 +474,7 @@ def answer(root, tid, choice):
     after = bmux.latest_seq()
     picked = bmux.answer(turn["surface"], choice)
     rs.log(root, "permissions.jsonl", agent=turn["agent"], turn=tid, choice=choice,
-           option=picked, question=dialog["question"][-600:])
+           option=picked, question=dialog["question"])
     if choice == "deny":
         # Denying interrupts some CLIs without a Stop event; tell them to go on.
         time.sleep(1.5)

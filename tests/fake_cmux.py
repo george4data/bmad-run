@@ -24,7 +24,7 @@ def put(name, text, mode="w"):
 
 verb = next((a for a in args if a in (
     "tree", "events", "read-screen", "send", "send-key", "paste", "close-surface",
-    "new-split", "new-surface", "list-panes", "rename-tab", "notify")), "")
+    "agent", "new-split", "new-surface", "list-panes", "rename-tab", "notify")), "")
 stdin = sys.stdin.read() if verb == "paste" else ""
 if verb not in ("tree", "events", "read-screen"):
     put("calls", json.dumps(args + ([stdin] if stdin else [])) + "\n", "a")
@@ -46,6 +46,11 @@ elif verb == "events":
         time.sleep(0.05)
 elif verb == "read-screen":
     print(read("screen"))
+elif verb == "paste" and not os.path.exists(os.path.join(D, "deaf")):
+    seq = int(read("seq", "100")) + 1
+    put("seq", str(seq))
+    put("events", json.dumps({"seq": seq, "name": "agent.hook.UserPromptSubmit", "surface_id": "S1",
+                              "payload": {"phase": "received"}}) + "\n", "a")
 elif verb == "send-key" and args[-1] in ("up", "down"):
     lines = read("screen").split("\n")
     at = next(i for i, l in enumerate(lines) if l.startswith(" ❯ "))

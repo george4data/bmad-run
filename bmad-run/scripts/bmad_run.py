@@ -6,13 +6,15 @@
   start                      start all work that needs no decision; print the rest
   next                       only show the steps, start nothing
   dispatch ROLE [--review] [--fresh] [--readonly] [--unit U]   prompt on stdin
-  wait [--all] [--timeout S] one waiter for every agent; prints JSON reports
+  wait [--timeout S]         one waiter for every agent. Hands stories from builder
+                             to reviewer itself; returns when you must decide
+  wait --all | --once        only report: when all are finished, or at the first
   nudge TURN                 ask an agent that stopped early to finish
   answer TURN once|deny      answer a routine permission dialog
   approve GATE | reject GATE record a gate decision (reject reads notes on stdin)
   reply TURN                 answer an agent's question (answer on stdin)
   redo NAME | skip NAME      restart or leave out a phase or story
-  message FROM TO TEXT       a note that arrives with TO's next prompt
+  message FROM TO TEXT       a note for a teammate, at once when it can be
   status                     who is doing what
   close ROLE | close --all   end sessions this run opened
 """
@@ -190,6 +192,7 @@ def parser():
         c.add_argument(flag, action="store_true")
     c = sub.add_parser("wait")
     c.add_argument("--all", action="store_true")
+    c.add_argument("--once", action="store_true")
     c.add_argument("--timeout", type=float, default=WAIT_TIMEOUT)
     c = sub.add_parser("nudge")
     c.add_argument("turn")
@@ -244,17 +247,23 @@ def run(a):
         if not turns._running(root):
             show({"state": "idle", "summary": "no agent is working"})
             return 3
-        reports = turns.wait(root, a.timeout, method, a.all)
+        if method and not (a.all or a.once):
+            import stories
+            reports, started, attention = stories.follow(root, method, a.timeout)
+            if started or attention:
+                show({"started": started, "attention": attention})
+        else:
+            reports, attention = turns.wait(root, a.timeout, method, a.all), []
         for r in reports:
             show(r)
-        return 0 if reports else 2
+        return 0 if reports or attention else 2
     elif a.cmd == "nudge":
         turns.nudge(root, a.turn)
         show({"turn": a.turn, "state": "running"})
     elif a.cmd == "answer":
         show({"turn": a.turn, "chose": turns.answer(root, a.turn, a.choice)})
     elif a.cmd == "message":
-        turns.message(root, a.sender, a.target, a.text)
+        show({"delivered": turns.message(root, a.sender, a.target, a.text)})
     elif a.cmd == "close":
         names = list(rs.load(root)["agents"]) if a.all else [a.role]
         if names == [None]:

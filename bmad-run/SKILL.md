@@ -36,10 +36,12 @@ combined commands trigger permission prompts.
    `started`, `attention` and sometimes `then`.
 2. Handle each item in `attention` (table below), then run `RUN start` again.
 3. If `then` is `wait`, run `RUN wait` as a **background** command, end your
-   turn, and continue when it finishes. One waiter covers every agent. Never
-   poll, sleep, or read screens in a loop.
-4. `wait` prints one line per agent that needs something. Handle `dialog`,
-   `secret` and `crashed`; everything else is picked up by the next `RUN start`.
+   turn, and continue when it finishes. It reacts to cmux events, covers every
+   agent, and hands a story from builder to reviewer and back by itself. Never
+   poll, sleep, or read screens in a loop. If your CLI cannot wake you when a
+   background command ends, run it in the foreground.
+4. `wait` returns only when you must decide. It prints what it started, an
+   `attention` list as above, or one line per agent that needs something.
 5. Repeat until `attention` says `finished`. Give the user one line per finished
    phase or story, not a running commentary.
 
@@ -70,6 +72,7 @@ Read `references/method.md` for the phases and commands of this BMAD version.
 - To ask an agent something outside the plan:
   `RUN dispatch <role>` with the question on stdin, using `<<'EOF'`.
 - When one agent's decision affects another's work, pass it on with
-  `RUN message <from> <to> "<text>"`. It arrives with that agent's next prompt.
+  `RUN message <from> <to> "<text>"`. A working Claude Code agent gets it at
+  once, others with their next prompt.
 - `RUN status` shows who is doing what. When the run is over, offer
   `RUN close --all`.
