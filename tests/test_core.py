@@ -249,6 +249,26 @@ class Waiting(FakeCmux, unittest.TestCase):
                 self.assertLess(time.monotonic() - at[0], 1.5)
                 self.put("seq", str(t["after"] + 50))
 
+    def test_an_open_question_is_reported_once(self):
+        self.put("screen", CLAUDE % "touch x")
+        t = self.send()
+        self.assertEqual(turns.wait(self.root, 5)[0]["state"], "dialog")
+        self.assertEqual(turns.wait(self.root, 1), [])
+        self.put("screen", CLAUDE % "touch y")
+        self.assertIn("touch y", turns.wait(self.root, 5)[0]["summary"])
+        self.put("screen", "working\n")          # answered in the pane
+        turns.wait(self.root, 1)
+        self.assertEqual(rs.load(self.root)["turns"][t["id"]]["state"], "running")
+
+    def test_a_finished_test_run_ends_the_wait(self):
+        self.send()
+        at = time.monotonic()
+        done = [{"unit": "a", "state": "tests"}]
+        got = turns.wait(self.root, 10, tests=lambda: (True, []) if time.monotonic() - at < 0.5
+                         else (False, done))
+        self.assertEqual(got, done)
+        self.assertLess(time.monotonic() - at, 1.5)
+
     def test_timeout_without_any_event(self):
         self.animate(3)
         self.send()

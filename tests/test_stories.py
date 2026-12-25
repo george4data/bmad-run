@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -139,7 +140,7 @@ class Scripted:
         """Replace the waiter: each call finishes the running turn with the next state."""
         states = list(states)
 
-        def wait(root, timeout, method=None):
+        def wait(root, timeout, method=None, tests=None):
             self.finish(states.pop(0))
             t = self.sent[-1]
             return [{"turn": t["id"], "state": rs.load(root)["turns"][t["id"]]["state"]}]
@@ -347,46 +348,6 @@ class Pipeline(Scripted, unittest.TestCase):
         self.start(m)
         self.assertEqual(self.sent[-1], {"nudge": "t001"})
 
-    def test_parallel_stories_use_worktrees_and_merge(self):
-        self.write("_bmad/x", "x")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "bmad")
-        self.team({"parallel": 2})
-        m = FakeMethod([{"id": "1.1"}, {"id": "1.2"}, {"id": "1.3"}])
-        m.INDEPENDENT = True
-        self.start(m)
-        one, two = self.sent
-        self.assertEqual({one["agent"], two["agent"]}, {"dev:1.1", "dev:1.2"})
-        self.assertNotEqual(one["cwd"], two["cwd"])
-        self.assertEqual(rs.dirty(self.root), [])
-        self.write("a.txt", "a", one["cwd"])
-        self.git("add", "-A", cwd=one["cwd"])
-        self.git("commit", "-qm", "a", cwd=one["cwd"])
-        self.finish(turn=one["id"])
-        self.start(m)
-        self.finish("approve")
-        self.start(m)
-        self.assertTrue(os.path.exists(os.path.join(self.root, "a.txt")))
-        self.assertFalse(os.path.exists(one["cwd"]))
-        self.assertEqual(self.sent[-1]["unit"], "1.3")
-
-    def test_merge_conflict_is_reported_and_undone(self):
-        self.write("_bmad/x", "x")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "bmad")
-        self.team({"parallel": 2})
-        m = FakeMethod([{"id": "1.1"}])
-        m.INDEPENDENT = True
-        self.start(m)
-        self.commit("theirs\n", self.sent[-1]["cwd"])
-        self.commit("ours\n")
-        self.finish()
-        self.start(m)
-        self.finish("approve")
-        out = self.start(m)
-        self.assertIn("conflicts", out["attention"][0]["why"])
-        self.assertEqual(rs.dirty(self.root), [])
-
     # --- planning ---
 
     def test_planning_from_idea_to_approved_prd(self):
@@ -457,7 +418,8 @@ class Pods(Scripted, unittest.TestCase):
 
     PLAN = {"pods": {"api": {"owns": ["api/**"]}, "ui": {"owns": ["web/**"]}},
             "stories": {"a": row("api", "api/a/**"), "b": row("ui", "web/b/**", ["a"]),
-                        "c": row("api", "api/c/**"), "d": row("ui", "web/d/**", priority=1)}}
+                        "c": row("api", "api/c/**"), "d": row("ui", "web/d/**", priority=1)},
+            "test": "sh check.sh"}
 
     def project(self, independent=False):
         ids = [{"id": i} for i in "abcd"]
@@ -474,12 +436,54 @@ class Pods(Scripted, unittest.TestCase):
         stories.decide(self.root, m, "schedule", True)
         return self.start(m)
 
+    def setUp(self):
+        super().setUp()
+        self.write("check.sh", "exit 0\n")
+        self.write("_bmad/x", "x")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "bmad")
+
     def one(self, m):
         """Build and approve the story that is running."""
         self.finish("done")
         self.start(m)
         self.finish("approve")
-        return self.start(m)
+        return self.settle(m)
+
+    def settle(self, m):
+        """Start, and go on until no test run is left."""
+        out = self.start(m)
+        for _ in range(200):
+            running, ended = stories.tests(self.root)
+            if not running and not ended:
+                return out
+            time.sleep(0.03)
+            out = self.start(m)
+        self.fail("the test run did not end")
+
+    def last(self, unit, kind=None):
+        return [t for t in self.sent if t["unit"] == unit and kind in (None, t["kind"])][-1]
+
+    def build(self, m, unit, name, text, after=lambda: None):
+        """One lane: commit a file, get it approved, and combine it."""
+        t = self.last(unit)
+        self.write(name, text, t["cwd"])
+        self.git("add", "-A", cwd=t["cwd"])
+        self.git("commit", "-q", "-m", name, cwd=t["cwd"])
+        self.finish("done", turn=t["id"])
+        self.start(m)
+        after()
+        self.finish("approve", turn=self.last(unit)["id"])
+        return self.settle(m)
+
+    def lanes(self, plan=None):
+        self.team({"parallel": 2})
+        m = self.project()
+        self.approved(m, plan)
+        return m
+
+    def stage(self, unit):
+        return rs.load(self.root)["units"][unit]["stage"]
 
     def test_planned_checked_and_approved(self):
         m = self.project()
@@ -546,19 +550,157 @@ class Pods(Scripted, unittest.TestCase):
         self.assertEqual(self.opened[-1], ("reviewer:ui", "codex"))
         self.assertEqual(turns.choose(team, "reviewer:ui")["effort"], "max")
 
-    def test_bmad_6_never_builds_two_at_once(self):
-        self.team({"parallel": 3})
+    def test_one_at_a_time_unless_asked(self):
         self.approved(self.project())
-        self.assertEqual([t["unit"] for t in self.sent], ["d"])
+        self.assertEqual([(t["unit"], t["cwd"]) for t in self.sent], [("d", self.root)])
+
+    def test_no_lanes_without_a_schedule_or_tests(self):
+        self.team({"parallel": 3, "test": "true"})
+        m = FakeMethod([{"id": "1"}, {"id": "2"}])
+        m.INDEPENDENT = True
+        self.start(m)
+        self.assertEqual(len(self.sent), 1)
+        plan = {"pods": {"a": 1, "b": 2}}
+        self.assertEqual([stories._lanes(t, plan) for t in (
+            {"parallel": 3, "test": "x"}, {"parallel": 3}, {"test": "x"})], [2, 1, 1])
 
     def test_two_lanes_take_two_pods(self):
-        self.write("_bmad/x", "x")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "bmad")
-        self.team({"parallel": 3})
-        self.approved(self.project(independent=True))
+        m = self.lanes()
         self.assertEqual([(t["unit"], t["agent"]) for t in self.sent],
                          [("d", "dev:ui"), ("a", "dev:api")])    # c: same pod as a
+        d, a = self.sent
+        self.assertNotEqual(d["cwd"], a["cwd"])
+        self.assertIn("ports 4200 to 4299", d["prompt"])
+        self.assertTrue(os.path.exists(os.path.join(a["cwd"], ".claude/settings.local.json")))
+        self.assertEqual(rs.dirty(a["cwd"]) + rs.dirty(self.root), [])
+        self.build(m, "a", "api/a/x", "a")
+        self.assertTrue(os.path.exists(os.path.join(self.root, "api/a/x")))
+        self.assertEqual(self.stage("a"), "done")
+        c = self.last("c")                      # nothing holds b back but its busy pod
+        self.assertEqual((c["agent"], c["cwd"]), ("dev:api", a["cwd"]))
+        self.assertTrue(os.path.exists(os.path.join(c["cwd"], "api/a/x")))
+        self.assertNotIn("bmad-run/story-a", self.git("branch"))
+        self.build(m, "d", "web/d/x", "d")
+        self.assertEqual(self.last("b")["cwd"], d["cwd"])
+        self.build(m, "c", "api/c/x", "c")
+        out = self.build(m, "b", "web/b/x", "b")
+        self.assertEqual(out["attention"], [{"do": "finished"}])
+        self.assertEqual(stories.clear_trees(self.root), [])
+        self.assertFalse(os.path.exists(a["cwd"]))
+
+    def test_conflict_goes_back_to_the_builder_and_its_reviewer(self):
+        m = self.lanes()
+        self.build(m, "a", "shared", "from a\n")
+        self.build(m, "d", "shared", "from d\n")
+        fix, d = self.last("d"), rs.load(self.root)["units"]["d"]
+        self.assertEqual((d["stage"], d["failed"], fix["agent"]), ("fixing", "conflict", "dev:ui"))
+        self.assertIn("git merge " + self.git("rev-parse", "HEAD")[:7], fix["prompt"].replace(
+            d["base"], d["base"][:7]))
+        self.assertEqual(rs.dirty(fix["cwd"]) + rs.dirty(self.root), [])
+        subprocess.run(["git", "-C", fix["cwd"], "merge", "-q", d["base"]], stdout=subprocess.DEVNULL)
+        self.build(m, "d", "shared", "from a\nfrom d\n")
+        self.assertEqual(self.stage("d"), "done")
+        self.assertIn("other finished ones", self.last("d", "review")["prompt"])
+        with open(os.path.join(self.root, "shared")) as f:
+            self.assertEqual(f.read(), "from a\nfrom d\n")
+
+    def test_stories_that_only_fail_together_never_reach_the_shared_branch(self):
+        self.write("check.sh", "if [ -e api/a/x ] && [ -e web/d/x ]; then echo CLASH; exit 1; fi\n")
+        self.git("commit", "-qam", "check")
+        m = self.lanes()
+        self.build(m, "a", "api/a/x", "a")
+        self.build(m, "d", "web/d/x", "d")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "web/d/x")))
+        fix = self.last("d")
+        self.assertIn("full test run fails", fix["prompt"])
+        with open(rs.load(self.root)["units"]["d"]["findings"]) as f:
+            self.assertIn("CLASH", f.read())
+        for n in range(2):                      # the builder does not manage to repair it
+            out = self.build(m, "d", "web/d/y", "try %d" % n)
+        self.assertEqual([(x["do"], x["unit"]) for x in out["attention"]], [("decide", "d")])
+        self.assertIn("full test run failed", out["attention"][0]["why"])
+
+    def test_one_combination_at_a_time(self):
+        gate = os.path.join(self.root, ".bmad", "go")
+        self.write("check.sh", "while [ ! -e '%s' ]; do sleep 0.05; done\n" % gate)
+        self.git("commit", "-qam", "check")
+        m = self.lanes()
+        for unit in "da":
+            self.finish("done", turn=self.last(unit)["id"])
+        self.start(m)
+        for unit in "da":
+            self.finish("approve", turn=self.last(unit)["id"])
+        out = self.start(m)
+        self.assertEqual((self.stage("d"), self.stage("a"), out["then"]), ("testing", "approved", "wait"))
+        self.assertEqual(stories.tests(self.root), (True, []))
+        rs.write(gate, "")
+        self.settle(m)
+        self.assertEqual((self.stage("d"), self.stage("a")), ("done", "done"))
+
+    def test_an_open_decision_does_not_stop_the_other_lane(self):
+        m = self.project()
+        m.todo[3]["done_checkpoint"] = True
+        self.team({"parallel": 2})
+        self.approved(m)
+        self.finish("done", turn=self.last("d")["id"])
+        self.start(m)
+        steps = [("d", "approve"), ("a", "done"), ("a", "approve")]
+
+        def wait(root, timeout, method=None, tests=None):
+            for _ in range(200):
+                running, ended = tests()
+                if ended:
+                    return ended
+                if not running:
+                    break
+                time.sleep(0.03)
+            if not steps:
+                return []
+            unit, state = steps.pop(0)
+            t = self.last(unit)
+            self.finish(state, turn=t["id"])
+            return [{"turn": t["id"], "state": state}]
+        self.patch(turns, "wait", wait)
+        attention = stories.follow(self.root, m, 60)[2]
+        self.assertEqual([x["gate"] for x in attention], ["done:d"])
+        _, started, attention = stories.follow(self.root, m, 60)    # the human takes their time
+        self.assertEqual(attention, [])
+        self.assertIn("a: done", started)
+        self.assertEqual(self.last("c")["agent"], "dev:api")
+        self.assertEqual([x["gate"] for x in self.start(m)["attention"]], ["done:d"])
+
+    def test_redo_waits_until_the_pod_is_free(self):
+        m = self.project()
+        self.approved(m)
+        self.one(m)
+        for _ in range(3):
+            self.finish("blocked")
+            self.start(m)
+        self.assertEqual(self.sent[-1]["unit"], "c")
+        stories.redo(self.root, "a", "")
+        before = len(self.sent)
+        self.start(m)
+        self.assertEqual((len(self.sent), self.stage("a")), (before, "new"))
+        self.one(m)
+        self.assertEqual(self.sent[-1]["unit"], "a")
+
+    def test_lanes_are_chosen_at_the_gate(self):
+        m = self.project()
+        self.plan()
+        self.start(m)
+        stories.decide(self.root, m, "schedule", True, lanes=2)
+        self.start(m)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(rs.team(self.root)["test"], "sh check.sh")
+
+    def test_uncommitted_bmad_stops_lanes_with_a_reason(self):
+        self.git("rm", "-q", "--cached", "_bmad/x")
+        self.write(".gitignore", "_bmad\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+        self.team({"parallel": 2})
+        out = self.approved(self.project())
+        self.assertIn("must be committed", out["attention"][0]["why"])
 
     def test_a_stuck_story_holds_up_only_what_needs_it(self):
         m = self.project()

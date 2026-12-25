@@ -314,32 +314,35 @@ class Watch:
         self.changed = time.monotonic()
 
 
-def wait(root, timeout, method=None, everyone=False, now=time.monotonic):
+def wait(root, timeout, method=None, everyone=False, now=time.monotonic, tests=None):
     """Block until an agent needs attention (or all are finished).
 
+    `tests` returns (still running?, reports) for test runs outside the panes.
     Returns a list of reports; an empty list means the timeout passed.
     """
     with rs.only_waiter(root):
-        return _wait(root, timeout, method, everyone, now)
+        return _wait(root, timeout, method, everyone, now, tests or (lambda: (False, [])))
 
 
-def _wait(root, timeout, method, everyone, now):
+def _wait(root, timeout, method, everyone, now, tests):
     end, seen, reports = now() + timeout, {}, []
     running = _running(root)
-    if not running:
+    if not running and tests() == (False, []):
         return []
-    events = bmux.Events(min(t["after"] for t in running))
+    events = bmux.Events(min([t["after"] for t in running] or [bmux.latest_seq()]))
     next_poll = 0
     try:
         while True:
             running = _running(root)
-            if not running or (reports and not everyone):
+            testing, tested = tests()
+            reports += tested
+            if not (running or testing) or (reports and not everyone):
                 return reports
             left = end - now()
             if left <= 0:
                 return reports
             due = any(w.stopped or w.asked for w in seen.values())
-            pause = SOON if due else min(POLL, max(SOON, next_poll - now()))
+            pause = SOON if due or testing else min(POLL, max(SOON, next_poll - now()))
             look = set()
             for e in events.read(min(left, pause)):
                 for t in running:
@@ -384,14 +387,19 @@ def _inspect(root, turn, w, live, method, now):
             return result(root, turn, method) or {
                 "state": "crashed", "summary": "%s exited" % turn["engine"]}
         if bmux.asks_secret(turn["surface"], tty):
-            return {"state": "secret", "summary": "a password is being asked for in its pane"}
+            return _once(turn, {"state": "secret",
+                                "summary": "a password is being asked for in its pane"})
     text = bmux.screen(turn["surface"], 100)
     if text != w.text:
         w.text, w.changed = text, now()
     dialog = bmux.parse_dialog(text)
     if dialog:
-        return {"state": "dialog", "summary": shorten(dialog["question"]),
-                "options": [o["text"] for o in dialog["options"]]}
+        return _once(turn, {"state": "dialog", "summary": shorten(dialog["question"]),
+                            "options": [o["text"] for o in dialog["options"]]})
+    if turn["state"] == "dialog":      # answered in its pane
+        with rs.edit(root) as s:
+            if turn["id"] in s["turns"]:
+                s["turns"][turn["id"]]["state"] = "running"
     quiet = now() - w.changed
     idle = (w.stopped and now() - w.stopped >= SETTLE and quiet >= 2) or quiet >= QUIET
     if w.stopped or idle:
@@ -409,11 +417,17 @@ def _inspect(root, turn, w, live, method, now):
     return {"state": "no-result", "summary": "stopped without writing a result"}
 
 
+def _once(turn, report):
+    """None for a question already reported, so that it does not end every wait."""
+    known = turn["state"] == "dialog" and turn.get("result", {}).get("summary") == report["summary"]
+    return None if known else report
+
+
 def _record(root, turn, report):
     state = "dialog" if report["state"] in ("dialog", "secret") else report["state"]
     with rs.edit(root) as s:
         if turn["id"] in s["turns"]:
-            s["turns"][turn["id"]].update(state=state, result=report)
+            s["turns"][turn["id"]].update(state=state, result=report, ended=time.time())
     return dict(turn=turn["id"], agent=turn["agent"], unit=turn["unit"], **report)
 
 

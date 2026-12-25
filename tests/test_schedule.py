@@ -42,7 +42,8 @@ class Schedule(unittest.TestCase):
         method = Method([{"id": k, "title": "story %s" % k, "after": (after or {}).get(k, []),
                           "done": k in done} for k in rows])
         data = dict({"pods": {p: {"owns": [p + "/**"]} for p in pods}, "stories": {
-            k: dict(zip(("pod", "touches", "needs", "size", "priority"), v)) for k, v in rows.items()}}, **extra)
+            k: dict(zip(("pod", "touches", "needs", "size", "priority"), v)) for k, v in rows.items()},
+            "test": "make test"}, **extra)
         rs.write(os.path.join(self.root, "out/schedule.json"), json.dumps(data))
         return method
 
@@ -69,6 +70,8 @@ class Schedule(unittest.TestCase):
                            (bad(a=("api", ["api/a"], [], "XL", 2)), "`size`"),
                            (bad(a=("api", ["api/a"], [], "S", True + 8)), "`priority`")):
             self.assertIn(text, "; ".join(schedule.problems(self.root, self.plan(rows))))
+        for command, text in ((None, "`test` must be"), ("git push && make test", "only the human")):
+            self.assertIn(text, "; ".join(schedule.problems(self.root, self.plan(self.GOOD, test=command))))
         m = self.plan(self.GOOD)
         m.rows = m.rows[1:] + [{"id": "new", "title": "n", "after": [], "done": False}]
         text = "; ".join(schedule.problems(self.root, m))
@@ -135,6 +138,7 @@ class Schedule(unittest.TestCase):
         with open(out["view"]) as f:
             text = f.read()
         for part in ("Longest chain: b.", ":::done", "s0 --> s1", "| api | api/\\*\\* | claude | codex | 1 |",
+                     "Set now: 1 at once. Full test run before a story counts: `make test`",
                      "- nobody   writes the API contract", 's1["b: say  hi     end"]'):
             self.assertIn(part, text)
 

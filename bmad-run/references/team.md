@@ -25,7 +25,8 @@ time; the next session of a role uses the new values.
 | `flags` | Extra launch flags. Headless flags are refused |
 | `fallback` | Used in order when the engine is signed out, out of quota, or failed a story |
 | `max_review_cycles` | Rounds of changes before you are asked |
-| `parallel` | Stories built at the same time, each in its own worktree. Ignored on BMAD 6. Needs `_bmad/` and the skills committed |
+| `parallel` | Stories built at the same time, at most one per pod. See Lanes |
+| `test` | The command that runs every test. Comes from the schedule. A story counts only when it passes |
 | `pods` | Who builds and who reviews in each pod. Written when the schedule is approved |
 
 ## Pods
@@ -47,6 +48,21 @@ story at a time.
   the pod's next story uses it.
 - The sessions are called `dev:backend`, `reviewer:backend` and so on, also for
   `RUN dispatch` and `RUN message`.
+
+## Lanes
+
+`RUN approve schedule --lanes 2` builds two stories at once. Each pod works in
+its own copy of the project under `.bmad/worktrees/<pod>`, so `_bmad/` and the
+skills must be committed. The copy stays for the whole run: dependencies are
+installed once. `RUN close --all` removes it, unless it holds unfinished work.
+
+An approved story is joined with all finished work in its pod's copy, and `test`
+runs there. Only then does it reach the shared branch, one story at a time. A
+conflict or a failed test goes back to the pod's builder and then its reviewer;
+after three times you decide. Files that git ignores, such as `.env`, are not
+copied. If the tests need them, tell the builder where to find them.
+
+Without an approved schedule or without `test`, stories are built one at a time.
 
 ## Details
 

@@ -120,10 +120,11 @@ for w in want_deny:
 ask = data["permissions"].setdefault("ask", [])
 want_ask = [
     # destructive fs / history
-    "Bash(git push:*)", "Bash(git reset:*)", "Bash(git checkout:*)",
-    "Bash(git clean:*)", "Bash(git rebase:*)",
-    # Only the forms that delete, rename or overwrite. Builders list branches and
-    # print the current one all the time, and each question stops the run.
+    "Bash(git push:*)", "Bash(git checkout:*)", "Bash(git clean:*)", "Bash(git rebase:*)",
+    # Only the forms that delete, rename or overwrite. BMAD's builder unstages files
+    # and prints the current branch in every story, and each question stops the run.
+    "Bash(git reset --hard:*)", "Bash(git reset --merge:*)", "Bash(git reset --keep:*)",
+    "Bash(git reset * --hard*)", "Bash(git reset * --merge*)", "Bash(git reset * --keep*)",
     "Bash(git branch -d:*)", "Bash(git branch -D:*)", "Bash(git branch --delete:*)",
     "Bash(git branch -m:*)", "Bash(git branch -M:*)", "Bash(git branch --move:*)",
     "Bash(git branch -f:*)", "Bash(git branch --force:*)",
@@ -148,8 +149,9 @@ want_ask = [
     "Bash(prisma migrate deploy:*)", "Bash(prisma db push:*)",
     "Bash(alembic upgrade:*)", "Bash(flyway migrate:*)",
 ]
-if "Bash(git branch:*)" in ask:   # written by earlier versions of this script
-    ask.remove("Bash(git branch:*)")
+for old in ("Bash(git branch:*)", "Bash(git reset:*)"):   # from earlier versions of this script
+    if old in ask:
+        ask.remove(old)
 added_ask = 0
 for w in want_ask:
     if w not in ask:

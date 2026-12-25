@@ -34,14 +34,17 @@ combined commands trigger permission prompts.
 
 1. `RUN start`. It starts everything that needs no decision and prints
    `started`, `attention` and sometimes `then`.
-2. Handle each item in `attention` (table below), then run `RUN start` again.
-3. If `then` is `wait`, run `RUN wait` as a **background** command, end your
-   turn, and continue when it finishes. It reacts to cmux events, covers every
-   agent, and hands a story from builder to reviewer and back by itself. Never
-   poll, sleep, or read screens in a loop. If your CLI cannot wake you when a
-   background command ends, run it in the foreground.
-4. `wait` returns only when you must decide. It prints what it started, an
-   `attention` list as above, or one line per agent that needs something.
+2. If `then` is `wait`, first run `RUN wait` as a **background** command. It
+   reacts to cmux events, covers every agent, and hands stories from builder to
+   reviewer, test run and merge by itself. One waiter is enough; if it says that
+   one is already running, go on. Never poll, sleep, or read screens in a loop.
+   If your CLI cannot wake you when a background command ends, do step 3 first
+   and then run it in the foreground.
+3. Handle each item in `attention` (table below), then run `RUN start` again.
+   While the user thinks about one lane, the others keep working.
+4. With nothing left to handle, end your turn. `wait` returns only when you must
+   decide. It prints what it started, an `attention` list as above, or one line
+   per agent that needs something.
 5. Repeat until `attention` says `finished`. Give the user one line per finished
    phase or story, not a running commentary.
 

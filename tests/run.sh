@@ -15,14 +15,19 @@ spec = importlib.util.spec_from_file_location("tests_here", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 load = unittest.defaultTestLoader
-print(*[n for n, c in vars(mod).items() if isinstance(c, type)
-        and issubclass(c, unittest.TestCase) and load.getTestCaseNames(c)])
+for n, c in vars(mod).items():
+    if isinstance(c, type) and issubclass(c, unittest.TestCase):
+        names = load.getTestCaseNames(c)
+        parts = -(-len(names) // 5)      # at most five tests in a row
+        for i in range(parts):
+            print("%s-%d" % (n, i + 1), *["%s.%s" % (n, t) for t in names[i::parts]])
 EOF
 )"
   [ -n "$classes" ] || { echo "FAIL $mod: no tests found"; exit 1; }
-  for cls in $classes; do
-    start "$mod.$cls" python3 "$file" "$cls"
-  done
+  while read -r part names; do
+    # shellcheck disable=SC2086  # test names contain no spaces
+    start "$mod.$part" python3 "$file" $names
+  done <<<"$classes"
 done
 wait
 failed=0

@@ -22,6 +22,10 @@ stories, so judge what a script cannot:
   component without a line between them.
 - Does the story that fixes a contract come before both sides of it? A gap here
   needs a new story from the role that owns the stories; then `RUN redo schedule`.
+- Are lanes worth it? The table shows the size points for one, two or three
+  stories at once. Offer `RUN approve schedule --lanes 2` when that saves a good
+  part, and stay with one when it does not. Every lane uses the subscriptions
+  faster and asks more questions.
 - `RUN reject schedule` with the user's words changes pods, order or engines.
 
 At the `direction` gate, look at the disagreements first. Three agents that
@@ -61,6 +65,9 @@ So a `decide` means the story itself needs a look. Read the last result and pick
 - **Review wants changes after the last round:** compare the findings with the
   builder's answers. If what remains is taste, `RUN approve done:<story>`. If it
   is a real defect, `RUN redo <story>` and name it.
+- **The full test run keeps failing, or the conflict comes back:** read the log.
+  If two stories contradict each other, the plan is wrong: ask the architect,
+  then `RUN redo <story>` with the decision.
 - **It is not needed now:** `RUN skip <story>`. Tell the user. Stories that need
   it cannot start; you are asked about them when nothing else is left.
 

@@ -197,26 +197,32 @@ def stories(root):
 
 
 def build_prompt(root, uid, u, engine, job):
-    f = folders(root)
+    where = u.get("cwd") or root       # a lane reads and writes its own copy
+    f = folders(where)
     if u.get("folder"):
-        task = "Spec folder: %s. Story id: %s." % (u["folder"], u["story"])
+        task = "Spec folder: %s. Story id: %s." % (_in(where, root, u["folder"]), u["story"])
         if u.get("extra"):
             task += "\n" + u["extra"]
     else:
         task = ("Story %s (%s) from %s. Name the spec file `spec-%s.md`."
                 % ("-".join(uid.split("-")[:2]), u["title"],
-                   find(root, [common.git_root_output(root, f["planning"]) + "/epics.md",
-                               common.git_root_output(root, f["planning"]) + "/epics/*.md"]), uid))
+                   find(where, [common.git_root_output(where, f["planning"]) + "/epics.md",
+                                common.git_root_output(where, f["planning"]) + "/epics/*.md"]), uid))
     if job == "plan":
         task += "\nHalt after planning."
     note = common.revision_note(u)
     return common.skill_call(engine, "bmad-build-auto", task) + ("\n" + note if note else "")
 
 
+def _in(where, root, path):
+    return os.path.join(where, os.path.relpath(path, root))
+
+
 def _spec_of(root, u, uid):
+    where = u.get("cwd") or root
     if u.get("folder"):
-        return _story_file(u["folder"], u["story"])
-    build = folders(root)["build"]
+        return _story_file(_in(where, root, u["folder"]), u["story"])
+    build = folders(where)["build"]
     number = "-".join(uid.split("-")[:2])
     return common.newest(build, ["spec-%s.md" % uid, "spec-%s-*.md" % number])
 
@@ -226,7 +232,7 @@ def build_result(root, turn, final=False):
     u = rs.load(root)["units"].get(uid, {})
     path = _spec_of(root, u, uid)
     if not path or os.path.getmtime(path) < turn["sent"]:
-        path = common.newest(folders(root)["build"], "bmad-build-auto-result-*.md")
+        path = common.newest(folders(turn["cwd"])["build"], "bmad-build-auto-result-*.md")
         if not path or os.path.getmtime(path) < turn["sent"]:
             return None
     status = common.frontmatter(path).get("status")
