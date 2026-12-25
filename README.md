@@ -37,6 +37,11 @@ When a story is blocked, it goes to another vendor or a higher effort. The same
 attempt is never repeated. The failed work stays on its own branch, and only the
 stories that need the blocked one wait for it.
 
+Pods can work at the same time, each in its own copy of the project. A finished
+story is first joined with the others and tested there, one at a time, so the
+shared branch never breaks. One lane is the default; choose more when you
+approve the schedule.
+
 `.bmad/schedule.md` shows the graph, the pods, the longest chain and how much a
 second or third lane would save. Open it with `cmux markdown open`; it follows
 the run.
@@ -108,9 +113,6 @@ approvals and permission answers. Delete the folder to start over.
 
 - Grok's events and dialogs are covered by the screen fallback but were not
   tested with a signed-in Grok.
-- Stories are built one at a time. The schedule already plans several lanes, but
-  nothing yet tests the shared branch after each merge. On BMAD 7,
-  `"parallel": 2` or more is an experiment; on BMAD 6 it is ignored.
 
 ## Contributing
 

@@ -55,6 +55,7 @@ SHAPE = """{
     "<story id>": {"pod": "backend", "needs": ["<story id>"], "touches": ["api/cart/**"],
                    "size": "S", "priority": 1}
   },
+  "test": "<one command that runs every test>",
   "gaps": ["<work no story covers>"]
 }"""
 
@@ -102,6 +103,9 @@ def prompt(root, method, s, phase):
             "- Where two pods meet, the story that fixes the contract (API, schema, events) comes "
             "first and the one that connects both sides comes last. If no story does this, say so "
             "in `gaps`. Do not add stories.\n"
+            "- `test`: run from the project root, without questions and without outside services. "
+            "Every story must pass it, together with the finished ones, before it counts. Name "
+            "the command the project will have even if there are no tests yet.\n"
             "- `size` is S, M or L. `priority` comes from the pm.\n"
             "- A script assigns the engines. Add `\"dev\"` or `\"reviewer\"` to a pod (%s) only "
             "%s.\n"
@@ -202,6 +206,11 @@ def read(root, method):
     loop = _weigh(stories)
     if loop:
         wrong.append("these stories need each other in a loop: " + " -> ".join(loop))
+    test = data.get("test")
+    if not isinstance(test, str) or not test.strip():
+        wrong.append("`test` must be the command that runs every test")
+    elif turns.consequential(test):
+        wrong.append("`test` does something only the human may start (%s)" % turns.consequential(test))
     gaps = _names(data.get("gaps", []))
     if gaps is None:
         wrong.append("`gaps` must be a list of sentences")
@@ -217,7 +226,7 @@ def read(root, method):
                 if overlap(_names(pods[a].get("owns")), _names(pods[b].get("owns")))]
     if not loop:
         remarks += _unordered(stories)
-    return {"pods": pods, "stories": stories, "gaps": gaps or []}, wrong, remarks
+    return {"pods": pods, "stories": stories, "gaps": gaps or [], "test": test}, wrong, remarks
 
 
 def _unordered(stories):
@@ -372,19 +381,22 @@ def _engine(member):
     return member if isinstance(member, str) else member["engine"]
 
 
-def approve(root, method):
-    """Put the pods in team.json, where the user can change them at any time."""
+def approve(root, method, lanes=None):
+    """Put pods, tests and lanes in team.json, where the user can change them at any time."""
     plan, wrong, _ = read(root, method)
     if wrong:
         raise RuntimeError("the schedule cannot be used yet: " + "; ".join(wrong))
     team = rs.team(root)
     team["pods"] = crew(root, method, team, plan)
+    team.setdefault("test", plan["test"])
+    if lanes:
+        team["parallel"] = lanes
     rs.write(rs.path(root, "team.json"), json.dumps(team, indent=2) + "\n")
 
 
 def forget_crew(root):
     team = rs.team(root)
-    if team.pop("pods", None):
+    if [team.pop(k, None) for k in ("pods", "test")] != [None, None]:
         rs.write(rs.path(root, "team.json"), json.dumps(team, indent=2) + "\n")
 
 
@@ -432,7 +444,13 @@ def draw(root, method, s=None):
     out += ["**Problem:** " + _cell(x) for x in wrong] + [""] * bool(wrong)
     out += ["| Stories at once | Size points to the end |", "|---|---|"]
     out += ["| %d | %d |" % x for x in lanes]
+    if len(lanes) > 1 and lanes[0][1] and lanes[-1][1] > 0.8 * lanes[0][1]:
+        remarks.append("more lanes save little here, because the stories wait for each other. An "
+                       "early story that only fixes the contract between pods often changes that")
+    now = max(1, min(int(rs.team(root).get("parallel", 1)), len(plan["pods"])))
     out += ["", "S = 1, M = 2, L = 3 points. They compare plans; they are not hours.", "",
+            "Set now: %d at once. Full test run before a story counts: `%s`"
+            % (now, rs.team(root).get("test") or plan["test"]), "",
             "## Pods", "", "| Pod | Owns | Builder | Reviewer | Stories left |", "|---|---|---|---|---|"]
     for name, p in plan["pods"].items():
         c = people.get(name, {})

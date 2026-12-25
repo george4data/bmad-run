@@ -112,6 +112,12 @@ def revision_note(u):
         lines.append("You are the builder of the `%s` pod. Planned changes: %s. If the story needs "
                      "another file, change as little of it as you can and say so."
                      % (u["pod"], ", ".join("`%s`" % x for x in u.get("scope") or [])))
+    if u.get("cwd"):
+        port = 4100 + 100 * (u.get("lane") or 0)
+        lines.append("You work in your own copy of the project, `%s`; other pods work in theirs at "
+                     "the same time. Stay in this folder. Install its dependencies if they are "
+                     "missing. Use ports %d to %d, and your own files or database for tests."
+                     % (u["cwd"], port, port + 99))
     if u.get("saved"):
         lines.append("An earlier attempt failed: %s. Its work is on branch `%s`. Read it for "
                      "lessons, but start from the current code." % (u.get("why"), u["saved"]))
@@ -125,6 +131,12 @@ def review_prompt(uid, u, again, lenses, extra=""):
     if again:
         answer = "\nThe builder's answers, including any rejected finding: `%s`." % u["answer"] \
             if u.get("answer") else ""
+        if u.get("failed"):
+            return ("Story %s was approved, but then changed: %s. Details: `%s`.%s\n"
+                    "Check `git diff %s..HEAD`: is the cause fixed, did it keep the behaviour of this "
+                    "story and of the other finished ones, and was no test weakened or removed? Do "
+                    "not edit files or commit."
+                    % (uid, u["why"], u["findings"], answer, u["reviewed"]))
         return ("Story %s was revised after your review `%s`.%s\n"
                 "Check only `git diff %s..HEAD`: is each finding fixed, and did a fix break "
                 "something? Accept a rejection when its reason holds. Raise a new finding only if "
@@ -151,6 +163,17 @@ BROAD_LENSES = (
 
 
 def fix_prompt(uid, u):
+    if u.get("failed") == "conflict":
+        return ("Story %s is approved but conflicts with stories finished in the meantime. "
+                "Details: `%s`.\nIn this folder, run `git merge %s`, resolve it so that both sides "
+                "keep their behaviour, run the tests of both, and commit. Do not push. In your "
+                "answer, say how you resolved each file." % (uid, u["findings"], u["base"]))
+    if u.get("failed") == "tests":
+        return ("Story %s is approved, but the full test run fails. Details: `%s`.\n"
+                "Find the cause and fix it with the smallest change, then commit locally; do not "
+                "push. Never weaken, skip or remove a test to make it pass. If it fails in the same "
+                "way without this story (commit %s), report STATUS: blocked and say so."
+                % (uid, u["findings"], u["base"]))
     return ("A reviewer from another vendor checked story %s. Findings: `%s`.\n"
             "For each one, check the claim against the code first. Fix what is real with the "
             "smallest change. Reject what is wrong and give the evidence.\n"

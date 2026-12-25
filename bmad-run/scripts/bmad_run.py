@@ -12,6 +12,7 @@
   nudge TURN                 ask an agent that stopped early to finish
   answer TURN once|deny      answer a routine permission dialog
   approve GATE | reject GATE record a gate decision (reject reads notes on stdin)
+  approve schedule --lanes N  and build up to N stories at the same time
   reply TURN                 answer an agent's question (answer on stdin)
   redo NAME | skip NAME      restart or leave out a phase or story
   schedule                   check and redraw the delivery schedule
@@ -153,8 +154,9 @@ def check(root):
             if not engines.has_skill(setup["engine"], skill, root):
                 line("FAIL", "%s (%s) cannot find skill %s; run BMAD's "
                      "installer again and select this CLI" % (name, setup["engine"], skill))
-    if method and not method.INDEPENDENT and int(team.get("parallel", 1)) > 1:
-        line("warn", "`parallel` is ignored on BMAD 6: stories are built one at a time")
+    if int(team.get("parallel", 1)) > 1 and not (team.get("pods") and team.get("test")):
+        line("warn", "`parallel` needs an approved schedule and a `test` command; "
+             "until then stories are built one at a time")
     if "reviewer" in chosen and "dev" in chosen and \
             engines.VENDOR[chosen["reviewer"]] == engines.VENDOR[chosen["dev"]]:
         line("warn", "builder and reviewer are the same vendor")
@@ -205,6 +207,8 @@ def parser():
     for name in ("approve", "reject", "reply", "redo", "skip"):
         c = sub.add_parser(name)
         c.add_argument("name", metavar={"reply": "TURN"}.get(name, "NAME"))
+        if name == "approve":
+            c.add_argument("--lanes", type=int, choices=(1, 2, 3))
     c = sub.add_parser("message")
     c.add_argument("sender")
     c.add_argument("target")
@@ -233,7 +237,7 @@ def run(a):
             else sys.stdin.read().strip()
         show({"next": lambda: stories.next_step(root, method),
               "start": lambda: stories.start(root, method),
-              "approve": lambda: stories.decide(root, method, a.name, True),
+              "approve": lambda: stories.decide(root, method, a.name, True, lanes=a.lanes),
               "reject": lambda: stories.decide(root, method, a.name, False, notes),
               "reply": lambda: stories.reply(root, a.name, notes),
               "redo": lambda: stories.redo(root, a.name, notes),
@@ -250,11 +254,11 @@ def run(a):
             method = load_method()
         except RuntimeError:
             method = None
-        if not turns._running(root):
+        import stories
+        if not stories.working(root):
             show({"state": "idle", "summary": "no agent is working"})
             return 3
         if method and not (a.all or a.once):
-            import stories
             reports, started, attention = stories.follow(root, method, a.timeout)
             if started or attention:
                 show({"started": started, "attention": attention})
@@ -276,6 +280,10 @@ def run(a):
             raise RuntimeError("name a role, or use --all")
         for n in names:
             turns.close_agent(root, n)
+        if a.all:
+            import stories
+            for tree in stories.clear_trees(root):
+                print("kept   %s, it holds unfinished work" % tree)
     return 0
 
 

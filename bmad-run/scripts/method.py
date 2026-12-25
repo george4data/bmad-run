@@ -175,9 +175,10 @@ def build_result(root, turn, final=False):
 
 def reset(root, uid, u):
     """The failed attempt left with its branch; the ticket goes back to the queue."""
-    path = tickets(root, "find", uid).get("plan")
+    where = u.get("cwd") or root       # a lane keeps the ticket in its own copy
+    path = tickets(where, "find", uid).get("plan")
     if path and common.frontmatter(path).get("status") == "blocked":
-        tickets(root, "mark", uid, "ready-for-dev")
+        tickets(where, "mark", uid, "ready-for-dev")
 
 
 def review_prompt(root, uid, u, engine, again):

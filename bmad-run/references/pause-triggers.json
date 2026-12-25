@@ -72,7 +72,7 @@
         "rm -rf", "rm -fr", "rm -r ", "rmdir",
         "git push --force", "git push -f", "git push --force-with-lease",
         "git branch -D", "git branch -d",
-        "git reset --hard", "git clean -fdx", "git clean -xdf",
+        "git reset --hard", "git reset -q --hard", "git reset --quiet --hard", "git clean -fdx", "git clean -xdf",
         "sudo", "chmod -R", "chown -R",
         "dd if=", "mkfs", "shutdown", "reboot", "launchctl", "crontab -r"
       ],
