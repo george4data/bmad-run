@@ -134,7 +134,7 @@ class Schedule(unittest.TestCase):
         out = schedule.draw(self.root, m)
         with open(out["view"]) as f:
             text = f.read()
-        for part in ("Longest chain: b.", ":::done", "s0 --> s1", "| api | api/** | claude | codex | 1 |",
+        for part in ("Longest chain: b.", ":::done", "s0 --> s1", "| api | api/\\*\\* | claude | codex | 1 |",
                      "- nobody   writes the API contract", 's1["b: say  hi     end"]'):
             self.assertIn(part, text)
 

@@ -398,7 +398,7 @@ def _state(sid, x, s):
 
 
 def _cell(text):
-    return re.sub(r"[|\n`]", " ", str(text)).strip()
+    return re.sub(r"([*_])", r"\\\1", re.sub(r"[|\n`]", " ", str(text)).strip())
 
 
 def draw(root, method, s=None):
